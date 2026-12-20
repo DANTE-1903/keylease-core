@@ -122,6 +122,54 @@ pub struct LeaseQuote {
     pub expires_at: u64,
 }
 
+/// What [`crate::KeyLeaseRegistry::preview_settlement`] computes for a lease,
+/// without proposing anything.
+///
+/// The amounts are the split `settle_lease` would save at the same ledger
+/// time for the same `verified_calls`: `earned` is the gross amount for the
+/// verified calls at the lease's locked rate, `protocol_fee` is withheld from
+/// it, `payout` is what the provider would receive, and `refund` is the
+/// unused deposit the consumer would get back. `challengeable_until` is when
+/// a proposal made now could first be finalized, so it drifts as the ledger
+/// advances.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettlementPreview {
+    /// Lease the preview was computed for.
+    pub lease_id: u64,
+    /// Calls the preview assumes were verified.
+    pub verified_calls: u32,
+    /// Gross amount earned: locked rate times `verified_calls`.
+    pub earned: i128,
+    /// Protocol fee that would be withheld from `earned`.
+    pub protocol_fee: i128,
+    /// Amount the provider would receive: `earned - protocol_fee`.
+    pub payout: i128,
+    /// Amount the consumer would receive: `locked_deposit - earned`.
+    pub refund: i128,
+    /// First ledger timestamp at which a proposal made now could finalize.
+    pub challengeable_until: u64,
+}
+
+/// What [`crate::KeyLeaseRegistry::preview_early_cancel`] computes for a lease,
+/// without cancelling anything.
+///
+/// The amounts are the split `approve_early_cancel` would release for the
+/// same `verified_calls`: `payout` for the calls served and `refund` for the
+/// unused remainder, together exactly the locked deposit.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EarlyCancelPreview {
+    /// Lease the preview was computed for.
+    pub lease_id: u64,
+    /// Calls the preview assumes were served.
+    pub verified_calls: u32,
+    /// Amount the provider would receive for the served calls.
+    pub payout: i128,
+    /// Amount the consumer would receive for the unused calls.
+    pub refund: i128,
+}
+
 /// One page of a provider's service list, as returned by
 /// [`crate::KeyLeaseRegistry::services_for_provider`].
 #[contracttype]

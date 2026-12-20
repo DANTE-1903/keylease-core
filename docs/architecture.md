@@ -304,6 +304,8 @@ explicit bump entry points are the only way to keep such state alive.
 | `get_lease` | `Lease(u64)` (persistent) | no |
 | `get_leases` | `Lease(u64)` entries in range | no |
 | `quote_lease` | `Service(u64)`, `Token` | no |
+| `preview_settlement` | `Lease(u64)`, `Service(u64)`, protocol fee (instance) | no |
+| `preview_early_cancel` | `Lease(u64)`, `Service(u64)` | no |
 | `lease_status` | `Lease(u64)`, `LeaseRevoked(u64)` | no |
 | `remaining_calls` | `Lease(u64)` | no |
 | `locked_balance` | `Lease(u64)`, and `Settlement(u64)` plus `SettlementFee(u64)` when settled | no |

@@ -120,10 +120,11 @@ pub use crate::events::{
 };
 pub use crate::storage::SCHEMA_VERSION;
 pub use crate::types::{
-    AttestorSet, AttestorSignature, BundleSettlement, CancelRequest, ChallengePage, Lease,
-    LeaseBundle, LeasePage, LeaseQuote, LeaseStatus, PendingAdminTransfer, PendingUpgrade,
-    ProviderServicePage, Service, ServiceLimits, ServicePage, ServiceStats, Settlement,
-    SettlementFee, SettlementState, ThresholdUsageAttestation, UsageAttestation,
+    AttestorSet, AttestorSignature, BundleSettlement, CancelRequest, ChallengePage,
+    EarlyCancelPreview, Lease, LeaseBundle, LeasePage, LeaseQuote, LeaseStatus,
+    PendingAdminTransfer, PendingUpgrade, ProviderServicePage, Service, ServiceLimits, ServicePage,
+    ServiceStats, Settlement, SettlementFee, SettlementPreview, SettlementState,
+    ThresholdUsageAttestation, UsageAttestation,
 };
 
 // On-chain contract metadata, readable from the ledger without the source.
@@ -1199,30 +1200,8 @@ impl KeyLeaseRegistry {
         if storage::get_cancel_request(&env, lease_id).is_none() {
             return Err(Error::CancellationNotRequested);
         }
-        if verified_calls > lease.allocated_calls {
-            return Err(Error::InvalidCalls);
-        }
-
-        let service = storage::get_service(&env, lease.service_id)?;
-        let rate = service.rate_per_call;
-
-        // Refund is the unused-call value. `verified_calls <= allocated_calls`,
-        // so the subtraction cannot underflow, and the multiplication is
-        // checked like every other money path. Rate is a per-call integer, so
-        // no division or rounding is involved.
-        let unused_calls = lease
-            .allocated_calls
-            .checked_sub(verified_calls)
-            .ok_or(Error::Overflow)?;
-        let payout = rate
-            .checked_mul(verified_calls as i128)
-            .ok_or(Error::Overflow)?;
-        let refund = rate
-            .checked_mul(unused_calls as i128)
-            .ok_or(Error::Overflow)?;
-        if payout.checked_add(refund) != Some(lease.locked_deposit) {
-            return Err(Error::Overflow);
-        }
+        let preview = early_cancel_split(&env, &lease, verified_calls)?;
+        let (payout, refund) = (preview.payout, preview.refund);
 
         // checks-effects-interactions: settle the lease and clear the request
         // before any token transfer.
@@ -1448,56 +1427,22 @@ impl KeyLeaseRegistry {
         mut lease: Lease,
         verified_calls: u32,
     ) -> Result<(), Error> {
-        if lease.settled {
-            return Err(Error::LeaseAlreadySettled);
-        }
-        if verified_calls > lease.allocated_calls {
-            return Err(Error::InvalidCalls);
-        }
-
+        let preview = settlement_split(&env, &lease, verified_calls, Some(&provider))?;
         let service = storage::get_service(&env, lease.service_id)?;
-        if service.provider != provider {
-            return Err(Error::Unauthorized);
-        }
-
         let now = env.ledger().timestamp();
-        let fully_consumed = verified_calls == lease.allocated_calls;
-        if now < lease.expires_at && !fully_consumed {
-            return Err(Error::LeaseNotSettleable);
-        }
-
-        // Settle at the rate the lease was created at, not the service's
-        // current rate: `locked_deposit` was escrowed as
-        // `original_rate * allocated_calls`, so the original rate is recovered
-        // by exact division. A later `update_service` cannot change the rate
-        // of an existing lease or its `locked_deposit`.
-        let rate_per_call = lease
-            .locked_deposit
-            .checked_div(lease.allocated_calls as i128)
-            .ok_or(Error::Overflow)?;
-        let earned = rate_per_call
-            .checked_mul(verified_calls as i128)
-            .ok_or(Error::Overflow)?;
-        let refund = lease
-            .locked_deposit
-            .checked_sub(earned)
-            .ok_or(Error::Overflow)?;
-        let fee_bps = storage::protocol_fee_bps(&env);
-        let protocol_fee = calculate_protocol_fee(earned, fee_bps)?;
-        let payout = earned.checked_sub(protocol_fee).ok_or(Error::Overflow)?;
+        let (payout, refund, challengeable_until) =
+            (preview.payout, preview.refund, preview.challengeable_until);
         // The recipient is resolved now, not at finalize, so the split a
         // consumer is shown during the challenge window cannot change under it.
-        let settlement_fee = if protocol_fee > 0 {
+        // `settlement_split` already rejected a nonzero fee with no recipient.
+        let settlement_fee = if preview.protocol_fee > 0 {
             Some(SettlementFee {
-                fee: protocol_fee,
+                fee: preview.protocol_fee,
                 recipient: storage::fee_recipient(&env).ok_or(Error::FeeRecipientNotSet)?,
             })
         } else {
             None
         };
-        let challengeable_until = now
-            .checked_add(CHALLENGE_WINDOW_SECS)
-            .ok_or(Error::Overflow)?;
 
         // The lease is committed to this settlement: it can no longer be settled
         // again or revoked, even though the funds stay in escrow.
@@ -1987,6 +1932,54 @@ impl KeyLeaseRegistry {
         })
     }
 
+    /// Predict the split [`KeyLeaseRegistry::settle_lease`] would propose,
+    /// without auth and without proposing anything. Pure read: extends no TTL.
+    ///
+    /// Runs the same validation and arithmetic as the settlement write path,
+    /// in the same order — settled lease, call count, settleability, fee
+    /// rounding and the fee-recipient check — so every error is the error a
+    /// settlement attempt would return for the same arguments. The two checks
+    /// a preview cannot make are the caller's: it does not require provider
+    /// auth or check who is asking, and it does not enforce a service's
+    /// attestation requirement, because the split an attested settlement
+    /// would propose is the same split. Actually settling an attested service
+    /// still needs `settle_lease_attested`.
+    ///
+    /// `challengeable_until` is derived from the current ledger time, so a
+    /// preview goes stale as soon as the ledger advances.
+    pub fn preview_settlement(
+        env: Env,
+        lease_id: u64,
+        verified_calls: u32,
+    ) -> Result<SettlementPreview, Error> {
+        let lease = storage::get_lease(&env, lease_id)?;
+        settlement_split(&env, &lease, verified_calls, None)
+    }
+
+    /// Predict the split [`KeyLeaseRegistry::approve_early_cancel`] would
+    /// release, without auth and without cancelling anything. Pure read:
+    /// extends no TTL.
+    ///
+    /// A consumer considering early cancellation can read the exact payout
+    /// and refund for a served-call count before requesting it, instead of
+    /// reimplementing the arithmetic off chain. The same validation as the
+    /// write path applies — a settled lease and an over-allotment call count
+    /// are rejected with the same errors — except the checks a preview
+    /// cannot make: it does not require provider auth, and it does not
+    /// require a pending cancellation request, because seeing the split is
+    /// what the request decision is based on.
+    pub fn preview_early_cancel(
+        env: Env,
+        lease_id: u64,
+        verified_calls: u32,
+    ) -> Result<EarlyCancelPreview, Error> {
+        let lease = storage::get_lease(&env, lease_id)?;
+        if lease.settled {
+            return Err(Error::LeaseAlreadySettled);
+        }
+        early_cancel_split(&env, &lease, verified_calls)
+    }
+
     /// Derive the lifecycle status of a lease at the current ledger time.
     /// Derive the lifecycle status of a lease at the current ledger time.
     /// Pure read.
@@ -2185,6 +2178,122 @@ fn pay_settlement(
     }
     .publish(env);
     Ok(())
+}
+
+/// The settlement split for `lease` at `verified_calls`, shared by the
+/// settlement write path and `preview_settlement` so the two cannot drift.
+///
+/// Validation runs in the write path's order. `provider` is `Some` only on
+/// the write path, where ownership is checked in its original position;
+/// a preview passes `None` and skips exactly that check.
+fn settlement_split(
+    env: &Env,
+    lease: &Lease,
+    verified_calls: u32,
+    provider: Option<&Address>,
+) -> Result<SettlementPreview, Error> {
+    if lease.settled {
+        return Err(Error::LeaseAlreadySettled);
+    }
+    if verified_calls > lease.allocated_calls {
+        return Err(Error::InvalidCalls);
+    }
+
+    let service = storage::get_service(env, lease.service_id)?;
+    if let Some(provider) = provider {
+        if service.provider != *provider {
+            return Err(Error::Unauthorized);
+        }
+    }
+
+    let now = env.ledger().timestamp();
+    let fully_consumed = verified_calls == lease.allocated_calls;
+    if now < lease.expires_at && !fully_consumed {
+        return Err(Error::LeaseNotSettleable);
+    }
+
+    // Settle at the rate the lease was created at, not the service's
+    // current rate: `locked_deposit` was escrowed as
+    // `original_rate * allocated_calls`, so the original rate is recovered
+    // by exact division. A later `update_service` cannot change the rate
+    // of an existing lease or its `locked_deposit`.
+    let rate_per_call = lease
+        .locked_deposit
+        .checked_div(lease.allocated_calls as i128)
+        .ok_or(Error::Overflow)?;
+    let earned = rate_per_call
+        .checked_mul(verified_calls as i128)
+        .ok_or(Error::Overflow)?;
+    let refund = lease
+        .locked_deposit
+        .checked_sub(earned)
+        .ok_or(Error::Overflow)?;
+    let fee_bps = storage::protocol_fee_bps(env);
+    let protocol_fee = calculate_protocol_fee(earned, fee_bps)?;
+    let payout = earned.checked_sub(protocol_fee).ok_or(Error::Overflow)?;
+    if protocol_fee > 0 && storage::fee_recipient(env).is_none() {
+        return Err(Error::FeeRecipientNotSet);
+    }
+    let challengeable_until = now
+        .checked_add(CHALLENGE_WINDOW_SECS)
+        .ok_or(Error::Overflow)?;
+
+    Ok(SettlementPreview {
+        lease_id: lease.lease_id,
+        verified_calls,
+        earned,
+        protocol_fee,
+        payout,
+        refund,
+        challengeable_until,
+    })
+}
+
+/// The early-cancellation split for `lease` at `verified_calls`, shared by
+/// `approve_early_cancel` and `preview_early_cancel` so the two cannot drift.
+///
+/// The caller checks the lease is unsettled (and, on the write path, that a
+/// cancellation was requested) before calling, preserving the write path's
+/// error order.
+fn early_cancel_split(
+    env: &Env,
+    lease: &Lease,
+    verified_calls: u32,
+) -> Result<EarlyCancelPreview, Error> {
+    if verified_calls > lease.allocated_calls {
+        return Err(Error::InvalidCalls);
+    }
+
+    let service = storage::get_service(env, lease.service_id)?;
+    let rate = service.rate_per_call;
+
+    // Refund is the unused-call value. `verified_calls <= allocated_calls`,
+    // so the subtraction cannot underflow, and the multiplication is
+    // checked like every other money path. Rate is a per-call integer, so
+    // no division or rounding is involved. The sum must reproduce the locked
+    // deposit exactly, so a rate change since creation fails here exactly as
+    // it fails the write path instead of previewing a split that could never
+    // be released.
+    let unused_calls = lease
+        .allocated_calls
+        .checked_sub(verified_calls)
+        .ok_or(Error::Overflow)?;
+    let payout = rate
+        .checked_mul(verified_calls as i128)
+        .ok_or(Error::Overflow)?;
+    let refund = rate
+        .checked_mul(unused_calls as i128)
+        .ok_or(Error::Overflow)?;
+    if payout.checked_add(refund) != Some(lease.locked_deposit) {
+        return Err(Error::Overflow);
+    }
+
+    Ok(EarlyCancelPreview {
+        lease_id: lease.lease_id,
+        verified_calls,
+        payout,
+        refund,
+    })
 }
 
 /// Ensure `caller` is the provider that owns the lease's service.

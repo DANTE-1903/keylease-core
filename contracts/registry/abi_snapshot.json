@@ -1314,6 +1314,66 @@
   },
   {
     "function_v0": {
+      "doc": "Predict the split [`KeyLeaseRegistry::settle_lease`] would propose,\\nwithout auth and without proposing anything. Pure read: extends no TTL.\\n\\nRuns the same validation and arithmetic as the settlement write path,\\nin the same order \\xe2\\x80\\x94 settled lease, call count, settleability, fee\\nrounding and the fee-recipient check \\xe2\\x80\\x94 so every error is the error a\\nsettlement attempt would return for the same arguments. The two checks\\na preview cannot make are the caller's: it does not require provider\\nauth or check who is asking, and it does not enforce a service's\\nattestation requirement, because the split an attested settlement\\nwould propose is the same split. Actually settling an attested service\\nstill needs `settle_lease_attested`.\\n\\n`challengeable_until` is derived from the current ledger time, so a\\npreview goes stale as soon as the ledger advances.",
+      "name": "preview_settlement",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "lease_id",
+          "type_": "u64"
+        },
+        {
+          "doc": "",
+          "name": "verified_calls",
+          "type_": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "SettlementPreview"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Predict the split [`KeyLeaseRegistry::approve_early_cancel`] would\\nrelease, without auth and without cancelling anything. Pure read:\\nextends no TTL.\\n\\nA consumer considering early cancellation can read the exact payout\\nand refund for a served-call count before requesting it, instead of\\nreimplementing the arithmetic off chain. The same validation as the\\nwrite path applies \\xe2\\x80\\x94 a settled lease and an over-allotment call count\\nare rejected with the same errors \\xe2\\x80\\x94 except the checks a preview\\ncannot make: it does not require provider auth, and it does not\\nrequire a pending cancellation request, because seeing the split is\\nwhat the request decision is based on.",
+      "name": "preview_early_cancel",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "lease_id",
+          "type_": "u64"
+        },
+        {
+          "doc": "",
+          "name": "verified_calls",
+          "type_": "u32"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "EarlyCancelPreview"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
       "doc": "Derive the lifecycle status of a lease at the current ledger time.\\nDerive the lifecycle status of a lease at the current ledger time.\\nPure read.\\n\\nA lease whose escrow was reclaimed by the consumer reports\\n[`LeaseStatus::Revoked`]; one the provider was paid for reports\\n[`LeaseStatus::Settled`]. Both are final.",
       "name": "lease_status",
       "inputs": [
@@ -1852,6 +1912,79 @@
           "doc": "Maximum duration_secs allowed per lease (0 means unset).",
           "name": "max_duration_secs",
           "type_": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "What [`crate::KeyLeaseRegistry::preview_settlement`] computes for a lease,\\nwithout proposing anything.\\n\\nThe amounts are the split `settle_lease` would save at the same ledger\\ntime for the same `verified_calls`: `earned` is the gross amount for the\\nverified calls at the lease's locked rate, `protocol_fee` is withheld from\\nit, `payout` is what the provider would receive, and `refund` is the\\nunused deposit the consumer would get back. `challengeable_until` is when\\na proposal made now could first be finalized, so it drifts as the ledger\\nadvances.",
+      "lib": "",
+      "name": "SettlementPreview",
+      "fields": [
+        {
+          "doc": "First ledger timestamp at which a proposal made now could finalize.",
+          "name": "challengeable_until",
+          "type_": "u64"
+        },
+        {
+          "doc": "Gross amount earned: locked rate times `verified_calls`.",
+          "name": "earned",
+          "type_": "i128"
+        },
+        {
+          "doc": "Lease the preview was computed for.",
+          "name": "lease_id",
+          "type_": "u64"
+        },
+        {
+          "doc": "Amount the provider would receive: `earned - protocol_fee`.",
+          "name": "payout",
+          "type_": "i128"
+        },
+        {
+          "doc": "Protocol fee that would be withheld from `earned`.",
+          "name": "protocol_fee",
+          "type_": "i128"
+        },
+        {
+          "doc": "Amount the consumer would receive: `locked_deposit - earned`.",
+          "name": "refund",
+          "type_": "i128"
+        },
+        {
+          "doc": "Calls the preview assumes were verified.",
+          "name": "verified_calls",
+          "type_": "u32"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "What [`crate::KeyLeaseRegistry::preview_early_cancel`] computes for a lease,\\nwithout cancelling anything.\\n\\nThe amounts are the split `approve_early_cancel` would release for the\\nsame `verified_calls`: `payout` for the calls served and `refund` for the\\nunused remainder, together exactly the locked deposit.",
+      "lib": "",
+      "name": "EarlyCancelPreview",
+      "fields": [
+        {
+          "doc": "Lease the preview was computed for.",
+          "name": "lease_id",
+          "type_": "u64"
+        },
+        {
+          "doc": "Amount the provider would receive for the served calls.",
+          "name": "payout",
+          "type_": "i128"
+        },
+        {
+          "doc": "Amount the consumer would receive for the unused calls.",
+          "name": "refund",
+          "type_": "i128"
+        },
+        {
+          "doc": "Calls the preview assumes were served.",
+          "name": "verified_calls",
+          "type_": "u32"
         }
       ]
     }
