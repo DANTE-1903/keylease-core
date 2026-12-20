@@ -472,6 +472,8 @@ Generated from `contracts/registry/abi_snapshot.json` via
 | `get_challenged_leases` | `(after: u64, limit: u32) -> Result<ChallengePage, Error>` | List open challenges by ascending lease id, strictly after the cursor. |
 | `revoke_expired_leases` | `(consumer: Address, lease_ids: Vec<u64>) -> Result<(), Error>` | Revoke 1 to 12 distinct expired leases and refund their owner atomically. |
 | `bump_services` | `(service_ids: Vec<u64>) -> Result<(), Error>` | Extend the storage entries of 1 to 20 distinct registered services atomically. |
+| `set_service_limits` | `(provider: Address, service_id: u64, max_calls: u32, max_duration_secs: u64) -> Result<(), Error>` | Configure or clear per-service maximum calls and duration for new leases. |
+| `get_service_limits` | `(service_id: u64) -> Result<ServiceLimits, Error>` | Read a service's configured lease limits (zeros mean unset / protocol default). |
 <!-- END ABI_FUNCTIONS -->
 
 ---
@@ -910,6 +912,36 @@ pub fn get_service_attestors(env: Env, service_id: u64) -> Option<AttestorSet>
 ```
 
 Fetch the M-of-N threshold attestor configuration for `service_id`, if any.
+
+### `set_service_limits`
+
+```rust
+pub fn set_service_limits(
+    env: Env,
+    provider: Address,
+    service_id: u64,
+    max_calls: u32,
+    max_duration_secs: u64,
+) -> Result<(), Error>
+```
+
+Configure or clear per-service maximum calls and duration for new leases.
+
+- **Caller / auth:** `provider` (must own `service_id`).
+- **Events:** `service_limits_set`.
+- **Errors:** `ServiceNotFound`, `Unauthorized`, `DurationTooLong` (when `max_duration_secs > MAX_LEASE_DURATION_SECS`).
+- **Notes:** Stored separately from `Service` under `DataKey::ServiceLimits(service_id)`. Passing `0` leaves a dimension unset; passing `(0, 0)` removes the entry and restores protocol defaults. Enforced identically by `quote_lease`, `create_lease`, and `create_lease_for` (`ServiceLimitExceeded`).
+
+### `get_service_limits`
+
+```rust
+pub fn get_service_limits(env: Env, service_id: u64) -> Result<ServiceLimits, Error>
+```
+
+Read a service's configured lease limits (zeros mean unset / protocol default).
+
+- **Caller / auth:** anyone (pure read).
+- **Errors:** `ServiceNotFound`.
 
 ---
 
@@ -1393,6 +1425,19 @@ Extend a service entry to `LEDGER_BUMP_EXTEND` ledgers.
 - **Notes:** `create_lease` extends the service it leases from, so an actively
   used service does not need this. It exists for a published-but-idle service.
 
+### `bump_services`
+
+```rust
+pub fn bump_services(env: Env, service_ids: Vec<u64>) -> Result<(), Error>
+```
+
+Extend the storage entries of 1 to `MAX_BUMP_BATCH` (20) distinct registered
+services atomically.
+
+- **Caller / auth:** anyone (permissionless).
+- **Errors:** `InvalidBatchSize` (empty or `> 20`), `DuplicateServiceId`,
+  `ServiceNotFound` — all validated before any TTL extension occurs.
+
 ### `bump_lease`
 
 ```rust
@@ -1634,9 +1679,9 @@ because topics are positional and indexers filter on them.
 <!-- BEGIN ABI_EVENTS -->
 | Event | Topics | Payload fields |
 | --- | --- | --- |
-| `registry_initialized` | â€” | `schema_version`, `admin` |
-| `escrow_token_set` | â€” | `schema_version`, `admin`, `token` |
-| `protocol_fee_set` | â€” | `schema_version`, `admin`, `fee_bps`, `fee_recipient` |
+| `registry_initialized` | — | `schema_version`, `admin` |
+| `escrow_token_set` | — | `schema_version`, `admin`, `token` |
+| `protocol_fee_set` | — | `schema_version`, `admin`, `fee_bps`, `fee_recipient` |
 | `service_registered` | `service_id` | `schema_version`, `provider`, `rate_per_call`, `endpoint_hash` |
 | `service_status_changed` | `service_id` | `schema_version`, `provider`, `is_active` |
 | `service_rate_updated` | `service_id` | `schema_version`, `provider`, `rate_per_call`, `endpoint_hash` |
@@ -1650,16 +1695,17 @@ because topics are positional and indexers filter on them.
 | `lease_challenge_resolved` | `lease_id` | `schema_version`, `admin`, `upheld` |
 | `lease_settled` | `lease_id` | `schema_version`, `provider`, `verified_calls`, `payout`, `protocol_fee`, `refund` |
 | `lease_revoked` | `lease_id` | `schema_version`, `consumer`, `refund` |
-| `upgrade_proposed` | â€” | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
-| `upgrade_cancelled` | â€” | `schema_version`, `admin`, `new_wasm_hash` |
-| `contract_upgraded` | â€” | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
-| `schema_migrated` | â€” | `schema_version`, `admin`, `from_version`, `to_version` |
-| `admin_transfer_proposed` | â€” | `schema_version`, `admin`, `new_admin`, `expires_at` |
-| `admin_transfer_canceled` | â€” | `schema_version`, `admin`, `new_admin` |
-| `admin_transfer_accepted` | â€” | `schema_version`, `previous_admin`, `new_admin` |
-| `emergency_paused` | â€” | `schema_version`, `admin` |
-| `emergency_unpaused` | â€” | `schema_version`, `admin` |
+| `upgrade_proposed` | — | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
+| `upgrade_cancelled` | — | `schema_version`, `admin`, `new_wasm_hash` |
+| `contract_upgraded` | — | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
+| `schema_migrated` | — | `schema_version`, `admin`, `from_version`, `to_version` |
+| `admin_transfer_proposed` | — | `schema_version`, `admin`, `new_admin`, `expires_at` |
+| `admin_transfer_canceled` | — | `schema_version`, `admin`, `new_admin` |
+| `admin_transfer_accepted` | — | `schema_version`, `previous_admin`, `new_admin` |
+| `emergency_paused` | — | `schema_version`, `admin` |
+| `emergency_unpaused` | — | `schema_version`, `admin` |
 | `usage_delegate_changed` | `lease_id` | `schema_version`, `consumer`, `delegate` |
+| `service_limits_set` | `service_id` | `schema_version`, `provider`, `max_calls`, `max_duration_secs` |
 <!-- END ABI_EVENTS -->
 
 Additional lifecycle events emitted by `contracts/registry/src/events.rs` (not yet
@@ -2068,6 +2114,7 @@ table together.
 | 54 | `InvalidBatchSize` | No ids supplied or batch exceeds its maximum allowed size. |
 | 55 | `DuplicateLeaseId` | A refund batch contains a repeated id. |
 | 56 | `DuplicateServiceId` | A service batch contains a repeated id. |
+| 57 | `ServiceLimitExceeded` | Requested calls or duration exceeds the service's configured lease limits. |
 <!-- END ABI_ERRORS -->
 
 ## Invoking with the Stellar CLI

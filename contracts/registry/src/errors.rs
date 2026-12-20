@@ -140,4 +140,6 @@ pub enum Error {
     DuplicateLeaseId = 55,
     /// A service batch contains a repeated id.
     DuplicateServiceId = 56,
+    /// Requested calls or duration exceeds the service's configured lease limits.
+    ServiceLimitExceeded = 57,
 }

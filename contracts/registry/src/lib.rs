@@ -114,7 +114,7 @@ pub use crate::events::{
     LeaseCancellationRequested, LeaseCancellationWithdrawn, LeaseCancelled,
     LeaseChallengeCancelled, LeaseChallengeResolved, LeaseChallenged, LeaseCreated, LeaseDelegated,
     LeaseRevoked, LeaseSettled, LeaseSettlementProposed, LeaseTransferred, ProtocolFeeSet,
-    RegistryInitialized, SchemaMigrated, ServiceAttestorSet, ServiceAttestorsSet,
+    RegistryInitialized, SchemaMigrated, ServiceAttestorSet, ServiceAttestorsSet, ServiceLimitsSet,
     ServiceRateUpdated, ServiceRegistered, ServiceStatusChanged, UpgradeCancelled, UpgradeProposed,
     UsageDelegateChanged, EVENT_SCHEMA_VERSION,
 };
@@ -122,8 +122,8 @@ pub use crate::storage::SCHEMA_VERSION;
 pub use crate::types::{
     AttestorSet, AttestorSignature, BundleSettlement, CancelRequest, ChallengePage, Lease,
     LeaseBundle, LeasePage, LeaseQuote, LeaseStatus, PendingAdminTransfer, PendingUpgrade,
-    ProviderServicePage, Service, ServicePage, ServiceStats, Settlement, SettlementFee,
-    SettlementState, ThresholdUsageAttestation, UsageAttestation,
+    ProviderServicePage, Service, ServiceLimits, ServicePage, ServiceStats, Settlement,
+    SettlementFee, SettlementState, ThresholdUsageAttestation, UsageAttestation,
 };
 
 // On-chain contract metadata, readable from the ledger without the source.
@@ -950,6 +950,49 @@ impl KeyLeaseRegistry {
     // -----------------------------------------------------------------------
     // Leases
     // -----------------------------------------------------------------------
+
+    /// Configure or clear per-service maximum calls and duration for new leases.
+    pub fn set_service_limits(
+        env: Env,
+        provider: Address,
+        service_id: u64,
+        max_calls: u32,
+        max_duration_secs: u64,
+    ) -> Result<(), Error> {
+        provider.require_auth();
+        storage::check_schema(&env)?;
+
+        let service = storage::get_service(&env, service_id)?;
+        if service.provider != provider {
+            return Err(Error::Unauthorized);
+        }
+        if max_duration_secs > MAX_LEASE_DURATION_SECS {
+            return Err(Error::DurationTooLong);
+        }
+
+        let limits = ServiceLimits {
+            max_calls,
+            max_duration_secs,
+        };
+        storage::set_service_limits(&env, service_id, &limits);
+
+        ServiceLimitsSet {
+            service_id,
+            schema_version: EVENT_SCHEMA_VERSION,
+            provider,
+            max_calls,
+            max_duration_secs,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Read a service's configured lease limits (zeros mean unset / protocol default).
+    pub fn get_service_limits(env: Env, service_id: u64) -> Result<ServiceLimits, Error> {
+        let _ = storage::get_service(&env, service_id)?;
+        Ok(storage::get_service_limits(&env, service_id))
+    }
 
     /// Lock a deposit and mint a time-bound lease.
     ///
@@ -1910,6 +1953,7 @@ impl KeyLeaseRegistry {
         if !service.is_active {
             return Err(Error::ServiceInactive);
         }
+        check_service_limits(&env, service_id, requested_calls, duration_secs)?;
 
         let locked_deposit = service
             .rate_per_call
@@ -2161,6 +2205,22 @@ fn require_admin(env: &Env, caller: &Address) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_service_limits(
+    env: &Env,
+    service_id: u64,
+    requested_calls: u32,
+    duration_secs: u64,
+) -> Result<(), Error> {
+    let limits = storage::get_service_limits(env, service_id);
+    if limits.max_calls > 0 && requested_calls > limits.max_calls {
+        return Err(Error::ServiceLimitExceeded);
+    }
+    if limits.max_duration_secs > 0 && duration_secs > limits.max_duration_secs {
+        return Err(Error::ServiceLimitExceeded);
+    }
+    Ok(())
+}
+
 /// Fund the escrow and record the lease, shared by `create_lease` and
 /// `create_lease_for`.
 ///
@@ -2193,6 +2253,7 @@ fn mint_lease(
     if !service.is_active {
         return Err(Error::ServiceInactive);
     }
+    check_service_limits(env, service_id, requested_calls, duration_secs)?;
 
     // Escrow math is checked: an overflowing deposit must never be
     // silently truncated into a cheaper lease.
