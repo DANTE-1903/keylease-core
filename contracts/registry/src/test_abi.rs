@@ -78,6 +78,7 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         crate::KeyLeaseRegistry::spec_xdr_get_active_services().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_get_challenged_leases().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_revoke_expired_leases().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_bump_services().to_vec(),
     ];
     for xdr in fns {
         entries.push(ScSpecEntry::from_xdr(xdr, Limits::none()).unwrap());

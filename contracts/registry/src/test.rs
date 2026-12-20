@@ -5228,6 +5228,80 @@ fn test_bump_service_rejects_an_unknown_service() {
 }
 
 #[test]
+fn test_bump_services_extends_all_and_is_atomic_on_error() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    let s1 = register_default_service(&env, &ctx);
+    let s2 = register_default_service(&env, &ctx);
+
+    advance_until_bump_is_due(&env, LEDGER_BUMP_EXTEND);
+
+    // Empty batch is rejected without writing.
+    assert_eq!(
+        ctx.registry.try_bump_services(&soroban_sdk::vec![&env]),
+        Err(Ok(Error::InvalidBatchSize))
+    );
+    let (bumps, writes, _) = last_invocation(&env);
+    assert_eq!(bumps, 0);
+    assert_eq!(writes, 0);
+
+    // Duplicate id rejects the whole batch without bumping s1.
+    assert_eq!(
+        ctx.registry
+            .try_bump_services(&soroban_sdk::vec![&env, s1, s1]),
+        Err(Ok(Error::DuplicateServiceId))
+    );
+    let (bumps, writes, _) = last_invocation(&env);
+    assert_eq!(bumps, 0);
+    assert_eq!(writes, 0);
+
+    // Unknown id rejects the whole batch without bumping s1.
+    assert_eq!(
+        ctx.registry
+            .try_bump_services(&soroban_sdk::vec![&env, s1, 404]),
+        Err(Ok(Error::ServiceNotFound))
+    );
+    let (bumps, writes, _) = last_invocation(&env);
+    assert_eq!(bumps, 0);
+    assert_eq!(writes, 0);
+
+    // Valid batch extends both services in one call.
+    ctx.registry.bump_services(&soroban_sdk::vec![&env, s1, s2]);
+    let (bumps, _, _) = last_invocation(&env);
+    assert_eq!(bumps, 2, "bump_services must extend every service in batch");
+}
+
+#[test]
+fn test_bump_services_enforces_max_batch_limit() {
+    let env = Env::default();
+    let ctx = setup(&env);
+
+    let mut max_ids = soroban_sdk::Vec::new(&env);
+    for _ in 0..crate::MAX_BUMP_BATCH {
+        max_ids.push_back(register_default_service(&env, &ctx));
+    }
+    let extra_id = register_default_service(&env, &ctx);
+
+    advance_until_bump_is_due(&env, LEDGER_BUMP_EXTEND);
+
+    // One over the limit is rejected with zero bumps.
+    let mut oversized = max_ids.clone();
+    oversized.push_back(extra_id);
+    assert_eq!(
+        ctx.registry.try_bump_services(&oversized),
+        Err(Ok(Error::InvalidBatchSize))
+    );
+    let (bumps, writes, _) = last_invocation(&env);
+    assert_eq!(bumps, 0);
+    assert_eq!(writes, 0);
+
+    // Exactly MAX_BUMP_BATCH succeeds and bumps every service.
+    ctx.registry.bump_services(&max_ids);
+    let (bumps, _, _) = last_invocation(&env);
+    assert_eq!(bumps, crate::MAX_BUMP_BATCH);
+}
+
+#[test]
 fn test_bump_lease_is_where_the_rent_lives() {
     let env = Env::default();
     let ctx = setup(&env);
@@ -6675,7 +6749,7 @@ fn test_fresh_counters_start_at_zero_and_move_only_on_success() {
 /// Every published error code with the variant it names, in order. This is the
 /// table in `docs/contract-reference.md`; the two must change together, and only
 /// by appending.
-const ERROR_ABI: [(u32, Error); 55] = [
+const ERROR_ABI: [(u32, Error); 56] = [
     (1, Error::AlreadyInitialized),
     (2, Error::NotInitialized),
     (3, Error::Unauthorized),
@@ -6731,6 +6805,7 @@ const ERROR_ABI: [(u32, Error); 55] = [
     (53, Error::InvalidAttestorOrder),
     (54, Error::InvalidBatchSize),
     (55, Error::DuplicateLeaseId),
+    (56, Error::DuplicateServiceId),
 ];
 
 #[test]

@@ -1650,6 +1650,31 @@
     }
   },
   {
+    "function_v0": {
+      "doc": "Extend the storage entries of 1 to 20 distinct registered services atomically.",
+      "name": "bump_services",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "service_ids",
+          "type_": {
+            "vec": {
+              "element_type": "u64"
+            }
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
     "udt_struct_v0": {
       "doc": "A read-only snapshot of a lease and its derived admission state.",
       "lib": "",
@@ -3039,7 +3064,7 @@
           "value": 53
         },
         {
-          "doc": "No lease ids supplied or more than MAX_REVOKE_BATCH.",
+          "doc": "No ids supplied or batch exceeds its maximum allowed size.",
           "name": "InvalidBatchSize",
           "value": 54
         },
@@ -3047,6 +3072,11 @@
           "doc": "A refund batch contains a repeated id.",
           "name": "DuplicateLeaseId",
           "value": 55
+        },
+        {
+          "doc": "A service batch contains a repeated id.",
+          "name": "DuplicateServiceId",
+          "value": 56
         }
       ]
     }
