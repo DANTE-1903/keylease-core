@@ -5302,6 +5302,136 @@ fn test_bump_services_enforces_max_batch_limit() {
 }
 
 #[test]
+fn test_service_limits_defaults_set_clear_and_quote_create_parity() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    let service_id = register_default_service(&env, &ctx);
+    let delegate = Address::generate(&env);
+
+    // Unset defaults are (0, 0) and allow leasing up to protocol caps.
+    assert_eq!(
+        ctx.registry.get_service_limits(&service_id),
+        crate::ServiceLimits {
+            max_calls: 0,
+            max_duration_secs: 0,
+        }
+    );
+    assert!(ctx
+        .registry
+        .try_quote_lease(&service_id, &500, &crate::MAX_LEASE_DURATION_SECS)
+        .is_ok());
+
+    // Non-provider cannot set limits.
+    let outsider = Address::generate(&env);
+    assert_eq!(
+        ctx.registry
+            .try_set_service_limits(&outsider, &service_id, &100, &3_600),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    // Protocol-wide max duration remains the hard ceiling.
+    assert_eq!(
+        ctx.registry.try_set_service_limits(
+            &ctx.provider,
+            &service_id,
+            &100,
+            &(crate::MAX_LEASE_DURATION_SECS + 1)
+        ),
+        Err(Ok(Error::DurationTooLong))
+    );
+
+    // Provider sets both limits; exact bounds succeed on quote, create_lease, and create_lease_for.
+    ctx.registry
+        .set_service_limits(&ctx.provider, &service_id, &50, &3_600);
+    assert_eq!(
+        ctx.registry.get_service_limits(&service_id),
+        crate::ServiceLimits {
+            max_calls: 50,
+            max_duration_secs: 3_600,
+        }
+    );
+
+    let quote = ctx.registry.quote_lease(&service_id, &50, &3_600);
+    let l1 = ctx
+        .registry
+        .create_lease(&ctx.consumer, &service_id, &50, &3_600);
+    assert_eq!(
+        ctx.registry.get_lease(&l1).locked_deposit,
+        quote.locked_deposit
+    );
+    let l2 = ctx
+        .registry
+        .create_lease_for(&delegate, &ctx.consumer, &service_id, &50, &3_600);
+    assert_eq!(ctx.registry.get_lease(&l2).allocated_calls, 50);
+
+    // Exceeding max_calls fails identically across quote_lease, create_lease, and create_lease_for.
+    assert_eq!(
+        ctx.registry.try_quote_lease(&service_id, &51, &3_600),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+    assert_eq!(
+        ctx.registry
+            .try_create_lease(&ctx.consumer, &service_id, &51, &3_600),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+    assert_eq!(
+        ctx.registry
+            .try_create_lease_for(&delegate, &ctx.consumer, &service_id, &51, &3_600),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+
+    // Exceeding max_duration_secs fails identically across all three paths.
+    assert_eq!(
+        ctx.registry.try_quote_lease(&service_id, &50, &3_601),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+    assert_eq!(
+        ctx.registry
+            .try_create_lease(&ctx.consumer, &service_id, &50, &3_601),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+    assert_eq!(
+        ctx.registry
+            .try_create_lease_for(&delegate, &ctx.consumer, &service_id, &50, &3_601),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+
+    // Protocol-wide cap still returns DurationTooLong even when a tighter service cap is set.
+    assert_eq!(
+        ctx.registry
+            .try_quote_lease(&service_id, &10, &(crate::MAX_LEASE_DURATION_SECS + 1)),
+        Err(Ok(Error::DurationTooLong))
+    );
+
+    // Setting max_calls = 0 leaves only max_duration_secs enforced.
+    ctx.registry
+        .set_service_limits(&ctx.provider, &service_id, &0, &3_600);
+    assert!(ctx
+        .registry
+        .try_quote_lease(&service_id, &200, &3_600)
+        .is_ok());
+    assert_eq!(
+        ctx.registry.try_quote_lease(&service_id, &200, &3_601),
+        Err(Ok(Error::ServiceLimitExceeded))
+    );
+
+    // Clearing both limits (0, 0) restores protocol defaults.
+    ctx.registry
+        .set_service_limits(&ctx.provider, &service_id, &0, &0);
+    assert_eq!(
+        ctx.registry.get_service_limits(&service_id),
+        crate::ServiceLimits {
+            max_calls: 0,
+            max_duration_secs: 0,
+        }
+    );
+    assert!(ctx
+        .registry
+        .try_quote_lease(&service_id, &200, &crate::MAX_LEASE_DURATION_SECS)
+        .is_ok());
+}
+
+#[test]
 fn test_bump_lease_is_where_the_rent_lives() {
     let env = Env::default();
     let ctx = setup(&env);
@@ -6749,7 +6879,7 @@ fn test_fresh_counters_start_at_zero_and_move_only_on_success() {
 /// Every published error code with the variant it names, in order. This is the
 /// table in `docs/contract-reference.md`; the two must change together, and only
 /// by appending.
-const ERROR_ABI: [(u32, Error); 56] = [
+const ERROR_ABI: [(u32, Error); 57] = [
     (1, Error::AlreadyInitialized),
     (2, Error::NotInitialized),
     (3, Error::Unauthorized),
@@ -6806,6 +6936,7 @@ const ERROR_ABI: [(u32, Error); 56] = [
     (54, Error::InvalidBatchSize),
     (55, Error::DuplicateLeaseId),
     (56, Error::DuplicateServiceId),
+    (57, Error::ServiceLimitExceeded),
 ];
 
 #[test]

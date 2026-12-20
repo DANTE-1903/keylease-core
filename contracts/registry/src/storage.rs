@@ -20,6 +20,7 @@
 //! | `set_service_active`, `update_service` | — | extend (save) | — |
 //! | `set_service_attestor` | — | attestor entry extends when set, is removed when cleared | — |
 //! | `set_service_attestors` | — | threshold attestor entry extends when set, is removed when cleared | — |
+//! | `set_service_limits` | — | limits entry extends when set, is removed when cleared | — |
 //! | `create_lease` | extend | extend | extend (save) |
 //! | `settle_lease`, `revoke_expired_lease` | — | — | extend (save) |
 //! | [`crate::KeyLeaseRegistry::bump_service`], [`crate::KeyLeaseRegistry::bump_services`] | — | extend | — |
@@ -77,7 +78,8 @@ pub const LEGACY_SCHEMA_VERSION: u32 = 0;
 use crate::errors::Error;
 use crate::types::{
     AttestorSet, CancelRequest, Lease, LeasePage, PendingAdminTransfer, PendingUpgrade,
-    ProviderServicePage, Service, ServicePage, ServiceStats, Settlement, SettlementFee,
+    ProviderServicePage, Service, ServiceLimits, ServicePage, ServiceStats, Settlement,
+    SettlementFee,
 };
 use crate::SETTLE_GRACE_PERIOD_SECS;
 
@@ -196,6 +198,8 @@ pub enum DataKey {
     UsageDelegate(u64),
     /// Persistent bitmap keyed by bit shift and aligned id prefix.
     Challenges(u32, u64),
+    /// Optional per-service lease limits stored separately from `Service`.
+    ServiceLimits(u64),
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +459,38 @@ pub fn extend_service_ttl(env: &Env, service_id: u64) {
             .persistent()
             .extend_ttl(&threshold_key, LEDGER_BUMP_THRESHOLD, extend_to);
     }
+
+    let limits_key = DataKey::ServiceLimits(service_id);
+    if env.storage().persistent().has(&limits_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&limits_key, LEDGER_BUMP_THRESHOLD, extend_to);
+    }
+}
+
+/// Set or clear per-service lease limits. Storing `(0, 0)` removes the entry.
+pub fn set_service_limits(env: &Env, service_id: u64, limits: &ServiceLimits) {
+    let key = DataKey::ServiceLimits(service_id);
+    if limits.max_calls == 0 && limits.max_duration_secs == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, limits);
+        let extend_to = LEDGER_BUMP_EXTEND.min(ttl_ceiling(env));
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_BUMP_THRESHOLD, extend_to);
+    }
+}
+
+/// Pure lookup for a service's configured lease limits (zeros when unset).
+pub fn get_service_limits(env: &Env, service_id: u64) -> ServiceLimits {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ServiceLimits(service_id))
+        .unwrap_or(ServiceLimits {
+            max_calls: 0,
+            max_duration_secs: 0,
+        })
 }
 
 // ---------------------------------------------------------------------------

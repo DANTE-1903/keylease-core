@@ -23,6 +23,16 @@ pub struct Service {
     pub endpoint_hash: BytesN<32>,
 }
 
+/// Provider-configured per-service lease limits stored separately from `Service`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceLimits {
+    /// Maximum requested_calls allowed per lease (0 means unset).
+    pub max_calls: u32,
+    /// Maximum duration_secs allowed per lease (0 means unset).
+    pub max_duration_secs: u64,
+}
+
 /// A funded, time-bound authorization for a fixed allotment of metered calls.
 ///
 /// `created_at` was **appended** to the persisted shape, so entries written by an

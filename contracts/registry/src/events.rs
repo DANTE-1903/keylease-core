@@ -178,6 +178,23 @@ pub struct ServiceAttestorsSet {
     pub config: Option<AttestorSet>,
 }
 
+/// Emitted when a provider sets or clears per-service lease limits.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceLimitsSet {
+    /// Service whose lease limits changed.
+    #[topic]
+    pub service_id: u64,
+    /// Payload schema version; see the module docs.
+    pub schema_version: u32,
+    /// Provider that owns the service.
+    pub provider: Address,
+    /// Maximum requested_calls allowed per lease (0 means unset).
+    pub max_calls: u32,
+    /// Maximum duration_secs allowed per lease (0 means unset).
+    pub max_duration_secs: u64,
+}
+
 /// Emitted when a consumer escrows a deposit and a lease is minted.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]

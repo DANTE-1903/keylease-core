@@ -1675,6 +1675,67 @@
     }
   },
   {
+    "function_v0": {
+      "doc": "Configure or clear per-service maximum calls and duration for new leases.",
+      "name": "set_service_limits",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "provider",
+          "type_": "address"
+        },
+        {
+          "doc": "",
+          "name": "service_id",
+          "type_": "u64"
+        },
+        {
+          "doc": "",
+          "name": "max_calls",
+          "type_": "u32"
+        },
+        {
+          "doc": "",
+          "name": "max_duration_secs",
+          "type_": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": "void",
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_v0": {
+      "doc": "Read a service's configured lease limits (zeros mean unset / protocol default).",
+      "name": "get_service_limits",
+      "inputs": [
+        {
+          "doc": "",
+          "name": "service_id",
+          "type_": "u64"
+        }
+      ],
+      "outputs": [
+        {
+          "result": {
+            "ok_type": {
+              "udt": {
+                "name": "ServiceLimits"
+              }
+            },
+            "error_type": "error"
+          }
+        }
+      ]
+    }
+  },
+  {
     "udt_struct_v0": {
       "doc": "A read-only snapshot of a lease and its derived admission state.",
       "lib": "",
@@ -1771,6 +1832,25 @@
         {
           "doc": "Last index candidate examined. Pass back as `after`.",
           "name": "next",
+          "type_": "u64"
+        }
+      ]
+    }
+  },
+  {
+    "udt_struct_v0": {
+      "doc": "Provider-configured per-service lease limits stored separately from `Service`.",
+      "lib": "",
+      "name": "ServiceLimits",
+      "fields": [
+        {
+          "doc": "Maximum requested_calls allowed per lease (0 means unset).",
+          "name": "max_calls",
+          "type_": "u32"
+        },
+        {
+          "doc": "Maximum duration_secs allowed per lease (0 means unset).",
+          "name": "max_duration_secs",
           "type_": "u64"
         }
       ]
@@ -2793,6 +2873,49 @@
     }
   },
   {
+    "event_v0": {
+      "doc": "Emitted when a provider sets or clears per-service lease limits.",
+      "lib": "",
+      "name": "ServiceLimitsSet",
+      "prefix_topics": [
+        "service_limits_set"
+      ],
+      "params": [
+        {
+          "doc": "Service whose lease limits changed.",
+          "name": "service_id",
+          "type_": "u64",
+          "location": "topic_list"
+        },
+        {
+          "doc": "Payload schema version; see the module docs.",
+          "name": "schema_version",
+          "type_": "u32",
+          "location": "data"
+        },
+        {
+          "doc": "Provider that owns the service.",
+          "name": "provider",
+          "type_": "address",
+          "location": "data"
+        },
+        {
+          "doc": "Maximum requested_calls allowed per lease (0 means unset).",
+          "name": "max_calls",
+          "type_": "u32",
+          "location": "data"
+        },
+        {
+          "doc": "Maximum duration_secs allowed per lease (0 means unset).",
+          "name": "max_duration_secs",
+          "type_": "u64",
+          "location": "data"
+        }
+      ],
+      "data_format": "map"
+    }
+  },
+  {
     "udt_error_enum_v0": {
       "doc": "Contract-level error codes returned by [`crate::KeyLeaseRegistry`].\\n * Codes are stable and start at 1 (`0` is reserved by the host for success).\\n * New codes must be appended; codes are part of the ABI.\\n * The full mapping is pinned by `ERROR_ABI` in `test.rs`; extend it on append.",
       "lib": "",
@@ -3077,6 +3200,11 @@
           "doc": "A service batch contains a repeated id.",
           "name": "DuplicateServiceId",
           "value": 56
+        },
+        {
+          "doc": "Requested calls or duration exceeds the service's configured lease limits.",
+          "name": "ServiceLimitExceeded",
+          "value": 57
         }
       ]
     }
