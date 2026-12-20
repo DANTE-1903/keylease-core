@@ -134,8 +134,10 @@ pub enum Error {
     UnknownAttestor = 52,
     /// Signatures are not in strictly ascending lexicographical order by signer.
     InvalidAttestorOrder = 53,
-    /// No lease ids supplied or more than MAX_REVOKE_BATCH.
+    /// No ids supplied or batch exceeds its maximum allowed size.
     InvalidBatchSize = 54,
     /// A refund batch contains a repeated id.
     DuplicateLeaseId = 55,
+    /// A service batch contains a repeated id.
+    DuplicateServiceId = 56,
 }

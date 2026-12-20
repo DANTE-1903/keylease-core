@@ -22,7 +22,7 @@
 //! | `set_service_attestors` | — | threshold attestor entry extends when set, is removed when cleared | — |
 //! | `create_lease` | extend | extend | extend (save) |
 //! | `settle_lease`, `revoke_expired_lease` | — | — | extend (save) |
-//! | [`crate::KeyLeaseRegistry::bump_service`] | — | extend | — |
+//! | [`crate::KeyLeaseRegistry::bump_service`], [`crate::KeyLeaseRegistry::bump_services`] | — | extend | — |
 //! | [`crate::KeyLeaseRegistry::bump_lease`] | — | — | extend |
 //! | `get_pending_admin`, `get_service`, `get_lease`, `lease_status`, `remaining_calls`, `locked_balance`, `services_for_provider` | — | — | — |
 //! | [`crate::KeyLeaseRegistry::get_services`], [`crate::KeyLeaseRegistry::get_leases`] | — | — | — |

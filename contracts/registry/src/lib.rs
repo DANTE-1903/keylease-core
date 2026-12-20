@@ -233,6 +233,9 @@ pub const MAX_PAGE_SIZE: u32 = 100;
 /// Cap the ledger footprint of one atomic consumer refund.
 pub const MAX_REVOKE_BATCH: u32 = 12;
 
+/// Cap the ledger footprint of one permissionless service TTL bump batch.
+pub const MAX_BUMP_BATCH: u32 = 20;
+
 /// Maximum number of Ed25519 public keys permitted in a threshold
 /// [`AttestorSet`], bounding on-chain validation and signature verification.
 pub const MAX_ATTESTOR_SET_SIZE: u32 = 16;
@@ -1705,6 +1708,25 @@ impl KeyLeaseRegistry {
         // non-existent key would otherwise leave the caller paying for nothing.
         let _ = storage::get_service(&env, service_id)?;
         storage::extend_service_ttl(&env, service_id);
+        Ok(())
+    }
+
+    /// Extend the storage entries of 1 to 20 distinct registered services atomically.
+    pub fn bump_services(env: Env, service_ids: soroban_sdk::Vec<u64>) -> Result<(), Error> {
+        if service_ids.is_empty() || service_ids.len() > MAX_BUMP_BATCH {
+            return Err(Error::InvalidBatchSize);
+        }
+        // Validate the entire batch before extending any TTL so a duplicate or
+        // unknown id fails without bumping earlier services.
+        for (index, service_id) in service_ids.iter().enumerate() {
+            if service_ids.first_index_of(service_id) != Some(index as u32) {
+                return Err(Error::DuplicateServiceId);
+            }
+            let _ = storage::get_service(&env, service_id)?;
+        }
+        for service_id in service_ids.iter() {
+            storage::extend_service_ttl(&env, service_id);
+        }
         Ok(())
     }
 

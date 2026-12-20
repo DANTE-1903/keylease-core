@@ -471,6 +471,7 @@ Generated from `contracts/registry/abi_snapshot.json` via
 | `get_active_services` | `(after: u64, limit: u32) -> Result<ServicePage, Error>` | Read active services from a bounded range, passing next_start as after. |
 | `get_challenged_leases` | `(after: u64, limit: u32) -> Result<ChallengePage, Error>` | List open challenges by ascending lease id, strictly after the cursor. |
 | `revoke_expired_leases` | `(consumer: Address, lease_ids: Vec<u64>) -> Result<(), Error>` | Revoke 1 to 12 distinct expired leases and refund their owner atomically. |
+| `bump_services` | `(service_ids: Vec<u64>) -> Result<(), Error>` | Extend the storage entries of 1 to 20 distinct registered services atomically. |
 <!-- END ABI_FUNCTIONS -->
 
 ---
@@ -1633,9 +1634,9 @@ because topics are positional and indexers filter on them.
 <!-- BEGIN ABI_EVENTS -->
 | Event | Topics | Payload fields |
 | --- | --- | --- |
-| `registry_initialized` | — | `schema_version`, `admin` |
-| `escrow_token_set` | — | `schema_version`, `admin`, `token` |
-| `protocol_fee_set` | — | `schema_version`, `admin`, `fee_bps`, `fee_recipient` |
+| `registry_initialized` | â€” | `schema_version`, `admin` |
+| `escrow_token_set` | â€” | `schema_version`, `admin`, `token` |
+| `protocol_fee_set` | â€” | `schema_version`, `admin`, `fee_bps`, `fee_recipient` |
 | `service_registered` | `service_id` | `schema_version`, `provider`, `rate_per_call`, `endpoint_hash` |
 | `service_status_changed` | `service_id` | `schema_version`, `provider`, `is_active` |
 | `service_rate_updated` | `service_id` | `schema_version`, `provider`, `rate_per_call`, `endpoint_hash` |
@@ -1649,15 +1650,15 @@ because topics are positional and indexers filter on them.
 | `lease_challenge_resolved` | `lease_id` | `schema_version`, `admin`, `upheld` |
 | `lease_settled` | `lease_id` | `schema_version`, `provider`, `verified_calls`, `payout`, `protocol_fee`, `refund` |
 | `lease_revoked` | `lease_id` | `schema_version`, `consumer`, `refund` |
-| `upgrade_proposed` | — | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
-| `upgrade_cancelled` | — | `schema_version`, `admin`, `new_wasm_hash` |
-| `contract_upgraded` | — | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
-| `schema_migrated` | — | `schema_version`, `admin`, `from_version`, `to_version` |
-| `admin_transfer_proposed` | — | `schema_version`, `admin`, `new_admin`, `expires_at` |
-| `admin_transfer_canceled` | — | `schema_version`, `admin`, `new_admin` |
-| `admin_transfer_accepted` | — | `schema_version`, `previous_admin`, `new_admin` |
-| `emergency_paused` | — | `schema_version`, `admin` |
-| `emergency_unpaused` | — | `schema_version`, `admin` |
+| `upgrade_proposed` | â€” | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
+| `upgrade_cancelled` | â€” | `schema_version`, `admin`, `new_wasm_hash` |
+| `contract_upgraded` | â€” | `schema_version`, `admin`, `new_wasm_hash`, `execute_after` |
+| `schema_migrated` | â€” | `schema_version`, `admin`, `from_version`, `to_version` |
+| `admin_transfer_proposed` | â€” | `schema_version`, `admin`, `new_admin`, `expires_at` |
+| `admin_transfer_canceled` | â€” | `schema_version`, `admin`, `new_admin` |
+| `admin_transfer_accepted` | â€” | `schema_version`, `previous_admin`, `new_admin` |
+| `emergency_paused` | â€” | `schema_version`, `admin` |
+| `emergency_unpaused` | â€” | `schema_version`, `admin` |
 | `usage_delegate_changed` | `lease_id` | `schema_version`, `consumer`, `delegate` |
 <!-- END ABI_EVENTS -->
 
@@ -2064,8 +2065,9 @@ table together.
 | 51 | `DuplicateAttestorSignature` | More than one signature from the same attestor key was supplied. |
 | 52 | `UnknownAttestor` | A signature's signer public key is not in the service's attestor set. |
 | 53 | `InvalidAttestorOrder` | Signatures are not in strictly ascending lexicographical order by signer. |
-| 54 | `InvalidBatchSize` | No lease ids supplied or more than MAX_REVOKE_BATCH. |
+| 54 | `InvalidBatchSize` | No ids supplied or batch exceeds its maximum allowed size. |
 | 55 | `DuplicateLeaseId` | A refund batch contains a repeated id. |
+| 56 | `DuplicateServiceId` | A service batch contains a repeated id. |
 <!-- END ABI_ERRORS -->
 
 ## Invoking with the Stellar CLI
