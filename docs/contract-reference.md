@@ -929,8 +929,13 @@ Configure or clear per-service maximum calls and duration for new leases.
 
 - **Caller / auth:** `provider` (must own `service_id`).
 - **Events:** `service_limits_set`.
-- **Errors:** `ServiceNotFound`, `Unauthorized`, `DurationTooLong` (when `max_duration_secs > MAX_LEASE_DURATION_SECS`).
-- **Notes:** Stored separately from `Service` under `DataKey::ServiceLimits(service_id)`. Passing `0` leaves a dimension unset; passing `(0, 0)` removes the entry and restores protocol defaults. Enforced identically by `quote_lease`, `create_lease`, and `create_lease_for` (`ServiceLimitExceeded`).
+- **Errors:** `ServiceNotFound`, `Unauthorized`, `DurationTooLong` (when
+  `max_duration_secs > MAX_LEASE_DURATION_SECS`).
+- **Notes:** Stored separately from `Service` under
+  `DataKey::ServiceLimits(service_id)`. Passing `0` leaves a dimension unset;
+  passing `(0, 0)` removes the entry and restores protocol defaults. Enforced
+  identically by `quote_lease`, `create_lease`, and `create_lease_for`
+  (`ServiceLimitExceeded`).
 
 ### `get_service_limits`
 
