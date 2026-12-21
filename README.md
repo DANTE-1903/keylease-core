@@ -131,6 +131,8 @@ keylease-core/
 | `get_challenged_leases(after, limit)` | — | List open challenges by lease id. Continue with `next` until `done`. |
 | `transfer_lease(consumer, lease_id, new_consumer)` | `consumer` | Assign an unsettled lease, moving access and the refund path. Emits `lease_transferred`. |
 | `quote_lease(service_id, requested_calls, duration_secs) -> LeaseQuote` | — | Read-only deposit and expiry `create_lease` would produce, with the same validation. |
+| `preview_settlement(lease_id, verified_calls) -> SettlementPreview` | — | Read-only earned/fee/payout/refund split and challenge deadline `settle_lease` would propose. |
+| `preview_early_cancel(lease_id, verified_calls) -> EarlyCancelPreview` | — | Read-only payout/refund split `approve_early_cancel` would release. |
 | `settle_lease(provider, lease_id, verified_calls)` | `provider` | Propose the split: gross earned minus the locked protocol fee to the provider, the rest of the deposit back to the consumer. Opens the 24h challenge window. Emits `lease_settlement_proposed`. |
 | `settle_lease_attested(provider, lease_id, verified_calls, attestation)` | `provider` | Propose a settlement using a signed usage attestation from the service's attestor. Emits `lease_settlement_proposed`. |
 | `settle_lease_threshold_attested(provider, lease_id, verified_calls, attestation)` | `provider` | Propose a settlement for a threshold-attested service using at least `M` distinct valid Ed25519 signatures. |

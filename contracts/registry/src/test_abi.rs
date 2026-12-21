@@ -68,6 +68,8 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         crate::KeyLeaseRegistry::spec_xdr_get_lease().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_get_lease_bundle().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_quote_lease().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_preview_settlement().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_preview_early_cancel().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_lease_status().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_service_stats().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_remaining_calls().to_vec(),
@@ -97,6 +99,11 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
 
     entries.push(ScSpecEntry::from_xdr(crate::ChallengePage::spec_xdr(), Limits::none()).unwrap());
     entries.push(ScSpecEntry::from_xdr(crate::ServiceLimits::spec_xdr(), Limits::none()).unwrap());
+    entries
+        .push(ScSpecEntry::from_xdr(crate::SettlementPreview::spec_xdr(), Limits::none()).unwrap());
+    entries.push(
+        ScSpecEntry::from_xdr(crate::EarlyCancelPreview::spec_xdr(), Limits::none()).unwrap(),
+    );
 
     // Events
     let events: Vec<Vec<u8>> = vec![

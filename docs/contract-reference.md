@@ -461,6 +461,8 @@ Generated from `contracts/registry/abi_snapshot.json` via
 | `get_lease` | `(lease_id: u64) -> Result<Lease, Error>` | Fetch a lease. |
 | `get_lease_bundle` | `(lease_id: u64) -> Result<LeaseBundle, Error>` | Fetch a lease and its derived admission state in a single read. |
 | `quote_lease` | `(service_id: u64, requested_calls: u32, duration_secs: u64) -> Result<LeaseQuote, Error>` | Predict what `KeyLeaseRegistry::create_lease` would lock, without auth or a transfer. |
+| `preview_settlement` | `(lease_id: u64, verified_calls: u32) -> Result<SettlementPreview, Error>` | Predict the split `KeyLeaseRegistry::settle_lease` would propose, without auth and without proposing anything. |
+| `preview_early_cancel` | `(lease_id: u64, verified_calls: u32) -> Result<EarlyCancelPreview, Error>` | Predict the split `KeyLeaseRegistry::approve_early_cancel` would release, without auth and without cancelling anything. |
 | `lease_status` | `(lease_id: u64) -> Result<LeaseStatus, Error>` | Derive the lifecycle status of a lease at the current ledger time. |
 | `service_stats` | `(service_id: u64) -> Result<ServiceStats, Error>` | Lifetime settlement totals for a service: leases settled, calls billed and tokens paid out. |
 | `remaining_calls` | `(lease_id: u64) -> Result<u32, Error>` | Number of calls still available on a lease (zero once settled/expired). |
@@ -736,7 +738,7 @@ active flag, or transfer a lease deposit.
 | Lease requests and records | `set_usage_delegate`, `request_early_cancel`, `withdraw_early_cancel`, `reject_early_cancel`, `transfer_lease`, `settle_lease`, `settle_lease_attested`, `challenge_settlement`, `cancel_challenge` | None. Settlement calls only propose a split; no funds move until a release call. | None |
 | Settlement and refund releases | `approve_early_cancel`, `finalize_settlement`, `resolve_challenge`, `revoke_expired_lease`, `revoke_expired_leases` | Yes, only the amount dictated by the stored lease and settlement rules; no arbitrary recipient can be supplied. | None |
 | Storage maintenance | `bump_service`, `bump_lease` | None; the caller pays the storage rent for an eligible TTL extension. | None |
-| Read-only views | `get_usage_delegate`, `get_active_services`, `get_challenged_leases`, `get_admin`, `get_pending_admin`, `get_token`, `get_protocol_fee`, `get_pending_upgrade`, `version`, `schema_version`, `code_schema_version`, `service_count`, `lease_count`, `get_service`, `services_for_provider`, `get_lease`, `get_lease_bundle`, `quote_lease`, `lease_status`, `service_stats`, `remaining_calls`, `locked_balance`, `get_settlement`, `is_paused`, `get_services`, `get_leases` | None; the bundle never extends TTLs. Legacy settlement reads may refresh settlement and fee TTLs. | None |
+| Read-only views | `get_usage_delegate`, `get_active_services`, `get_challenged_leases`, `get_admin`, `get_pending_admin`, `get_token`, `get_protocol_fee`, `get_pending_upgrade`, `version`, `schema_version`, `code_schema_version`, `service_count`, `lease_count`, `get_service`, `services_for_provider`, `get_lease`, `get_lease_bundle`, `quote_lease`, `preview_settlement`, `preview_early_cancel`, `lease_status`, `service_stats`, `remaining_calls`, `locked_balance`, `get_settlement`, `is_paused`, `get_services`, `get_leases` | None; the bundle never extends TTLs. Legacy settlement reads may refresh settlement and fee TTLs. | None |
 
 All unblocked entry points still enforce their ordinary authorization,
 preconditions, schema checks, and errors. In particular, the admin can still
@@ -1581,6 +1583,8 @@ and fee TTLs. Use `get_lease_bundle` when a combined read must never charge rent
 | `get_lease` | `(env, lease_id: u64) -> Result<Lease, Error>` | the `Lease`, else `LeaseNotFound` |
 | `get_lease_bundle` | `(env, lease_id: u64) -> Result<LeaseBundle, Error>` | lease, status, remaining calls, locked balance and optional settlement; else `LeaseNotFound` |
 | `quote_lease` | `(env, service_id: u64, requested_calls: u32, duration_secs: u64) -> Result<LeaseQuote, Error>` | the `locked_deposit` and `expires_at` `create_lease` would produce |
+| `preview_settlement` | `(env, lease_id: u64, verified_calls: u32) -> Result<SettlementPreview, Error>` | the earned, fee, payout, refund and `challengeable_until` `settle_lease` would propose |
+| `preview_early_cancel` | `(env, lease_id: u64, verified_calls: u32) -> Result<EarlyCancelPreview, Error>` | the payout and refund `approve_early_cancel` would release |
 | `lease_status` | `(env, lease_id: u64) -> Result<LeaseStatus, Error>` | derived status at current ledger time |
 | `remaining_calls` | `(env, lease_id: u64) -> Result<u32, Error>` | calls left; `0` once settled **or** expired |
 | `locked_balance` | `(env, lease_id: u64) -> Result<i128, Error>` | `locked_deposit`; `0` once settled |
@@ -1630,6 +1634,8 @@ Start both views at zero with a limit from 1 to 100. Stop only at `done`.
 | `get_lease` | `Lease(u64)` (persistent) | no |
 | `get_leases` | `Lease(u64)` entries in range | no |
 | `quote_lease` | `Service(u64)`, `Token` | no |
+| `preview_settlement` | `Lease(u64)`, `Service(u64)`, protocol fee (instance) | no |
+| `preview_early_cancel` | `Lease(u64)`, `Service(u64)` | no |
 | `lease_status` | `Lease(u64)`, `LeaseRevoked(u64)` | no |
 | `remaining_calls` | `Lease(u64)` | no |
 | `locked_balance` | `Lease(u64)`, and `Settlement(u64)` plus `SettlementFee(u64)` when settled | no |
@@ -1652,6 +1658,17 @@ rejects a settled lease with `LeaseAlreadySettled` (7).
 > things are still not guaranteed: `expires_at` is derived from the current
 > ledger time, so it drifts by one ledger per close, and the registry never reads
 > the consumer's balance, so a quote you can read is not a quote you can afford.
+>
+> `preview_settlement` and `preview_early_cancel` run the same split
+> arithmetic and validation as `settle_lease` and `approve_early_cancel`
+> (shared code, not a reimplementation), so the amounts match the proposal
+> or `LeaseCancelled` event for the same inputs. Neither requires auth or
+> extends a TTL. A settlement preview does not enforce a service's
+> attestation requirement — the split is the same either way, but actually
+> settling still needs the attested entry point — and an early-cancel
+> preview does not require a pending cancellation request, since seeing the
+> split is what the request decision is based on. `challengeable_until` is
+> derived from the current ledger time and drifts as the ledger advances.
 >
 > `services_for_provider` walks a per-provider index of service ids, oldest
 > first. `limit` must be in `1..=MAX_PAGE_SIZE` (`100`); each entry consumed
@@ -1793,6 +1810,25 @@ pub enum LeaseStatus { Active = 0, Expired = 1, Settled = 2 }
 pub struct LeaseQuote {
     pub locked_deposit: i128,
     pub expires_at: u64,
+}
+
+/// Returned by `preview_settlement`; the split `settle_lease` would propose.
+pub struct SettlementPreview {
+    pub lease_id: u64,
+    pub verified_calls: u32,
+    pub earned: i128,          // locked rate * verified_calls
+    pub protocol_fee: i128,    // withheld from `earned`
+    pub payout: i128,          // earned - protocol_fee, to the provider
+    pub refund: i128,          // locked_deposit - earned, to the consumer
+    pub challengeable_until: u64,
+}
+
+/// Returned by `preview_early_cancel`; the split approval would release.
+pub struct EarlyCancelPreview {
+    pub lease_id: u64,
+    pub verified_calls: u32,
+    pub payout: i128,          // served calls, to the provider
+    pub refund: i128,          // unused calls, to the consumer
 }
 
 /// Returned by `services_for_provider`.
