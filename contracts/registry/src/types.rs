@@ -23,6 +23,16 @@ pub struct Service {
     pub endpoint_hash: BytesN<32>,
 }
 
+/// Provider-configured per-service lease limits stored separately from `Service`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceLimits {
+    /// Maximum requested_calls allowed per lease (0 means unset).
+    pub max_calls: u32,
+    /// Maximum duration_secs allowed per lease (0 means unset).
+    pub max_duration_secs: u64,
+}
+
 /// A funded, time-bound authorization for a fixed allotment of metered calls.
 ///
 /// `created_at` was **appended** to the persisted shape, so entries written by an
@@ -54,6 +64,11 @@ pub struct Lease {
     /// `0` only ever appears on entries written before this field existed; see
     /// `crate::storage::get_lease` for how those are read.
     pub created_at: u64,
+    /// Optional consumer-chosen 32-byte reference hash for reconciliation
+    /// (for example a digest of an invoice or order id). All zeroes means
+    /// no reference was supplied, including on leases stored before this
+    /// field existed; see `crate::storage::get_lease`.
+    pub reference_hash: BytesN<32>,
 }
 
 /// Lifetime settlement totals for one service, keyed by `service_id`.

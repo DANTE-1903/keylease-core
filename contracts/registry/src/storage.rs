@@ -20,6 +20,7 @@
 //! | `set_service_active`, `update_service` | — | extend (save) | — |
 //! | `set_service_attestor` | — | attestor entry extends when set, is removed when cleared | — |
 //! | `set_service_attestors` | — | threshold attestor entry extends when set, is removed when cleared | — |
+//! | `set_service_limits` | — | limits entry extends when set, is removed when cleared | — |
 //! | `create_lease` | extend | extend | extend (save) |
 //! | `settle_lease`, `revoke_expired_lease` | — | — | extend (save) |
 //! | [`crate::KeyLeaseRegistry::bump_service`], [`crate::KeyLeaseRegistry::bump_services`] | — | extend | — |
@@ -77,7 +78,8 @@ pub const LEGACY_SCHEMA_VERSION: u32 = 0;
 use crate::errors::Error;
 use crate::types::{
     AttestorSet, CancelRequest, Lease, LeasePage, PendingAdminTransfer, PendingUpgrade,
-    ProviderServicePage, Service, ServicePage, ServiceStats, Settlement, SettlementFee,
+    ProviderServicePage, Service, ServiceLimits, ServicePage, ServiceStats, Settlement,
+    SettlementFee,
 };
 use crate::SETTLE_GRACE_PERIOD_SECS;
 
@@ -196,6 +198,8 @@ pub enum DataKey {
     UsageDelegate(u64),
     /// Persistent bitmap keyed by bit shift and aligned id prefix.
     Challenges(u32, u64),
+    /// Optional per-service lease limits stored separately from `Service`.
+    ServiceLimits(u64),
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +459,38 @@ pub fn extend_service_ttl(env: &Env, service_id: u64) {
             .persistent()
             .extend_ttl(&threshold_key, LEDGER_BUMP_THRESHOLD, extend_to);
     }
+
+    let limits_key = DataKey::ServiceLimits(service_id);
+    if env.storage().persistent().has(&limits_key) {
+        env.storage()
+            .persistent()
+            .extend_ttl(&limits_key, LEDGER_BUMP_THRESHOLD, extend_to);
+    }
+}
+
+/// Set or clear per-service lease limits. Storing `(0, 0)` removes the entry.
+pub fn set_service_limits(env: &Env, service_id: u64, limits: &ServiceLimits) {
+    let key = DataKey::ServiceLimits(service_id);
+    if limits.max_calls == 0 && limits.max_duration_secs == 0 {
+        env.storage().persistent().remove(&key);
+    } else {
+        env.storage().persistent().set(&key, limits);
+        let extend_to = LEDGER_BUMP_EXTEND.min(ttl_ceiling(env));
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_BUMP_THRESHOLD, extend_to);
+    }
+}
+
+/// Pure lookup for a service's configured lease limits (zeros when unset).
+pub fn get_service_limits(env: &Env, service_id: u64) -> ServiceLimits {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ServiceLimits(service_id))
+        .unwrap_or(ServiceLimits {
+            max_calls: 0,
+            max_duration_secs: 0,
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -671,6 +707,25 @@ fn indexed_service(env: &Env, provider: &Address, service_id: u64) -> bool {
 /// Number of fields in the pre-`created_at` lease encoding.
 const LEGACY_LEASE_FIELDS: u32 = 8;
 
+/// Number of fields in the lease encoding before `reference_hash` existed
+/// (the pre-`created_at` fields plus `created_at`).
+const PRE_REFERENCE_LEASE_FIELDS: u32 = 9;
+
+/// The `Lease` shape stored before `reference_hash` existed. Used only to
+/// decode existing entries; never written except by tests.
+#[contracttype]
+struct PreReferenceLease {
+    lease_id: u64,
+    service_id: u64,
+    consumer: Address,
+    allocated_calls: u32,
+    used_calls: u32,
+    expires_at: u64,
+    locked_deposit: i128,
+    settled: bool,
+    created_at: u64,
+}
+
 /// The `Lease` shape stored by releases before `created_at` existed. Used only to
 /// decode existing entries; never written except by tests.
 #[contracttype]
@@ -752,8 +807,29 @@ pub fn get_lease(env: &Env, lease_id: u64) -> Result<Lease, Error> {
     // field-name key set and the host escalates a size mismatch instead of
     // returning a recoverable error.
     let map = Map::<Symbol, Val>::try_from_val(env, &val).map_err(|_| Error::LeaseNotFound)?;
-    if map.contains_key(Symbol::new(env, "created_at")) {
+    if map.contains_key(Symbol::new(env, "reference_hash")) {
         return Lease::try_from_val(env, &val).map_err(|_| Error::LeaseNotFound);
+    }
+    if map.contains_key(Symbol::new(env, "created_at")) {
+        if map.len() != PRE_REFERENCE_LEASE_FIELDS {
+            return Err(Error::LeaseNotFound);
+        }
+        // A lease written before `reference_hash` existed: no reference was
+        // supplied, so report the all-zero absent value.
+        let legacy =
+            PreReferenceLease::try_from_val(env, &val).map_err(|_| Error::LeaseNotFound)?;
+        return Ok(Lease {
+            lease_id: legacy.lease_id,
+            service_id: legacy.service_id,
+            consumer: legacy.consumer,
+            allocated_calls: legacy.allocated_calls,
+            used_calls: legacy.used_calls,
+            created_at: legacy.created_at,
+            expires_at: legacy.expires_at,
+            locked_deposit: legacy.locked_deposit,
+            settled: legacy.settled,
+            reference_hash: BytesN::from_array(env, &[0u8; 32]),
+        });
     }
     if map.len() != LEGACY_LEASE_FIELDS {
         // Neither a current nor a pre-`created_at` lease entry.
@@ -774,6 +850,7 @@ pub fn get_lease(env: &Env, lease_id: u64) -> Result<Lease, Error> {
         expires_at: legacy.expires_at,
         locked_deposit: legacy.locked_deposit,
         settled: legacy.settled,
+        reference_hash: BytesN::from_array(env, &[0u8; 32]),
     })
 }
 
@@ -790,6 +867,26 @@ pub(crate) fn save_legacy_lease_for_test(env: &Env, lease: &Lease) {
         expires_at: lease.expires_at,
         locked_deposit: lease.locked_deposit,
         settled: lease.settled,
+    };
+    env.storage()
+        .persistent()
+        .set(&DataKey::Lease(lease.lease_id), &legacy);
+}
+
+/// Test-only: rewrite a lease entry in the pre-`reference_hash` shape so the
+/// legacy decode path in [`get_lease`] can be exercised.
+#[cfg(test)]
+pub(crate) fn save_pre_reference_lease_for_test(env: &Env, lease: &Lease) {
+    let legacy = PreReferenceLease {
+        lease_id: lease.lease_id,
+        service_id: lease.service_id,
+        consumer: lease.consumer.clone(),
+        allocated_calls: lease.allocated_calls,
+        used_calls: lease.used_calls,
+        expires_at: lease.expires_at,
+        locked_deposit: lease.locked_deposit,
+        settled: lease.settled,
+        created_at: lease.created_at,
     };
     env.storage()
         .persistent()

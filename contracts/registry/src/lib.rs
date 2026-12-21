@@ -114,7 +114,7 @@ pub use crate::events::{
     LeaseCancellationRequested, LeaseCancellationWithdrawn, LeaseCancelled,
     LeaseChallengeCancelled, LeaseChallengeResolved, LeaseChallenged, LeaseCreated, LeaseDelegated,
     LeaseRevoked, LeaseSettled, LeaseSettlementProposed, LeaseTransferred, ProtocolFeeSet,
-    RegistryInitialized, SchemaMigrated, ServiceAttestorSet, ServiceAttestorsSet,
+    RegistryInitialized, SchemaMigrated, ServiceAttestorSet, ServiceAttestorsSet, ServiceLimitsSet,
     ServiceRateUpdated, ServiceRegistered, ServiceStatusChanged, UpgradeCancelled, UpgradeProposed,
     UsageDelegateChanged, EVENT_SCHEMA_VERSION,
 };
@@ -122,8 +122,8 @@ pub use crate::storage::SCHEMA_VERSION;
 pub use crate::types::{
     AttestorSet, AttestorSignature, BundleSettlement, CancelRequest, ChallengePage, Lease,
     LeaseBundle, LeasePage, LeaseQuote, LeaseStatus, PendingAdminTransfer, PendingUpgrade,
-    ProviderServicePage, Service, ServicePage, ServiceStats, Settlement, SettlementFee,
-    SettlementState, ThresholdUsageAttestation, UsageAttestation,
+    ProviderServicePage, Service, ServiceLimits, ServicePage, ServiceStats, Settlement,
+    SettlementFee, SettlementState, ThresholdUsageAttestation, UsageAttestation,
 };
 
 // On-chain contract metadata, readable from the ledger without the source.
@@ -131,7 +131,7 @@ soroban_sdk::contractmeta!(key = "name", val = "KeyLeaseRegistry");
 soroban_sdk::contractmeta!(key = "version", val = env!("CARGO_PKG_VERSION"));
 // The event payload schema is versioned independently of the release: `version`
 // moves on every deploy, this only when an event gains or loses a field.
-soroban_sdk::contractmeta!(key = "eventSchemaVersion", val = "1");
+soroban_sdk::contractmeta!(key = "eventSchemaVersion", val = "2");
 // The storage schema this Wasm reads and writes (`storage::SCHEMA_VERSION`),
 // readable before the Wasm is installed, so a reviewer can tell from the
 // uploaded artifact whether an upgrade will need `migrate`.
@@ -951,6 +951,49 @@ impl KeyLeaseRegistry {
     // Leases
     // -----------------------------------------------------------------------
 
+    /// Configure or clear per-service maximum calls and duration for new leases.
+    pub fn set_service_limits(
+        env: Env,
+        provider: Address,
+        service_id: u64,
+        max_calls: u32,
+        max_duration_secs: u64,
+    ) -> Result<(), Error> {
+        provider.require_auth();
+        storage::check_schema(&env)?;
+
+        let service = storage::get_service(&env, service_id)?;
+        if service.provider != provider {
+            return Err(Error::Unauthorized);
+        }
+        if max_duration_secs > MAX_LEASE_DURATION_SECS {
+            return Err(Error::DurationTooLong);
+        }
+
+        let limits = ServiceLimits {
+            max_calls,
+            max_duration_secs,
+        };
+        storage::set_service_limits(&env, service_id, &limits);
+
+        ServiceLimitsSet {
+            service_id,
+            schema_version: EVENT_SCHEMA_VERSION,
+            provider,
+            max_calls,
+            max_duration_secs,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Read a service's configured lease limits (zeros mean unset / protocol default).
+    pub fn get_service_limits(env: Env, service_id: u64) -> Result<ServiceLimits, Error> {
+        let _ = storage::get_service(&env, service_id)?;
+        Ok(storage::get_service_limits(&env, service_id))
+    }
+
     /// Lock a deposit and mint a time-bound lease.
     ///
     /// Transfers exactly `rate_per_call * requested_calls` of the escrow token
@@ -978,7 +1021,43 @@ impl KeyLeaseRegistry {
         consumer.require_auth();
         storage::check_schema(&env)?;
 
-        mint_lease(&env, &consumer, service_id, requested_calls, duration_secs)
+        mint_lease(
+            &env,
+            &consumer,
+            service_id,
+            requested_calls,
+            duration_secs,
+            BytesN::from_array(&env, &[0u8; 32]),
+        )
+    }
+
+    /// Lock a deposit and mint a lease carrying a consumer-chosen reference
+    /// hash for reconciliation (for example a digest of an invoice or order
+    /// id), so the lease can be bound to an off-chain record without a
+    /// separate mapping. Identical to [`KeyLeaseRegistry::create_lease`]
+    /// except `reference_hash` is stored on the lease, returned by
+    /// `get_lease`, and emitted in `lease_created`. An all-zero hash means
+    /// no reference, exactly as a plain `create_lease` lease reports.
+    /// Requires `consumer` auth. Returns the new `lease_id`.
+    pub fn create_lease_with_reference(
+        env: Env,
+        consumer: Address,
+        service_id: u64,
+        requested_calls: u32,
+        duration_secs: u64,
+        reference_hash: BytesN<32>,
+    ) -> Result<u64, Error> {
+        consumer.require_auth();
+        storage::check_schema(&env)?;
+
+        mint_lease(
+            &env,
+            &consumer,
+            service_id,
+            requested_calls,
+            duration_secs,
+            reference_hash,
+        )
     }
 
     /// Mint a lease for `consumer`, submitted and co-signed by `delegate`.
@@ -1019,7 +1098,55 @@ impl KeyLeaseRegistry {
         consumer.require_auth();
         storage::check_schema(&env)?;
 
-        let lease_id = mint_lease(&env, &consumer, service_id, requested_calls, duration_secs)?;
+        let lease_id = mint_lease(
+            &env,
+            &consumer,
+            service_id,
+            requested_calls,
+            duration_secs,
+            BytesN::from_array(&env, &[0u8; 32]),
+        )?;
+
+        LeaseDelegated {
+            lease_id,
+            schema_version: EVENT_SCHEMA_VERSION,
+            delegate,
+            consumer,
+        }
+        .publish(&env);
+
+        Ok(lease_id)
+    }
+
+    /// Mint a lease for `consumer` carrying a reference hash, submitted and
+    /// co-signed by `delegate`. Identical to
+    /// [`KeyLeaseRegistry::create_lease_for`] plus the `reference_hash`
+    /// semantics of [`KeyLeaseRegistry::create_lease_with_reference`]: the
+    /// consumer's balance is debited, the consumer owns the refund path, and
+    /// the hash is stored on the lease and emitted in `lease_created`.
+    /// Both `delegate` and `consumer` must authorize. Returns the new
+    /// `lease_id`.
+    pub fn create_lease_for_with_reference(
+        env: Env,
+        delegate: Address,
+        consumer: Address,
+        service_id: u64,
+        requested_calls: u32,
+        duration_secs: u64,
+        reference_hash: BytesN<32>,
+    ) -> Result<u64, Error> {
+        delegate.require_auth();
+        consumer.require_auth();
+        storage::check_schema(&env)?;
+
+        let lease_id = mint_lease(
+            &env,
+            &consumer,
+            service_id,
+            requested_calls,
+            duration_secs,
+            reference_hash,
+        )?;
 
         LeaseDelegated {
             lease_id,
@@ -1910,6 +2037,7 @@ impl KeyLeaseRegistry {
         if !service.is_active {
             return Err(Error::ServiceInactive);
         }
+        check_service_limits(&env, service_id, requested_calls, duration_secs)?;
 
         let locked_deposit = service
             .rate_per_call
@@ -2161,6 +2289,22 @@ fn require_admin(env: &Env, caller: &Address) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_service_limits(
+    env: &Env,
+    service_id: u64,
+    requested_calls: u32,
+    duration_secs: u64,
+) -> Result<(), Error> {
+    let limits = storage::get_service_limits(env, service_id);
+    if limits.max_calls > 0 && requested_calls > limits.max_calls {
+        return Err(Error::ServiceLimitExceeded);
+    }
+    if limits.max_duration_secs > 0 && duration_secs > limits.max_duration_secs {
+        return Err(Error::ServiceLimitExceeded);
+    }
+    Ok(())
+}
+
 /// Fund the escrow and record the lease, shared by `create_lease` and
 /// `create_lease_for`.
 ///
@@ -2173,6 +2317,7 @@ fn mint_lease(
     service_id: u64,
     requested_calls: u32,
     duration_secs: u64,
+    reference_hash: BytesN<32>,
 ) -> Result<u64, Error> {
     // Both lease-creation entry points funnel through here, so a pause cannot
     // be bypassed by the delegated `create_lease_for` path.
@@ -2193,6 +2338,7 @@ fn mint_lease(
     if !service.is_active {
         return Err(Error::ServiceInactive);
     }
+    check_service_limits(env, service_id, requested_calls, duration_secs)?;
 
     // Escrow math is checked: an overflowing deposit must never be
     // silently truncated into a cheaper lease.
@@ -2229,6 +2375,7 @@ fn mint_lease(
         locked_deposit: required_deposit,
         settled: false,
         created_at: now,
+        reference_hash: reference_hash.clone(),
     };
 
     // checks-effects-interactions: the lease exists before the token is
@@ -2255,6 +2402,7 @@ fn mint_lease(
         expires_at,
         locked_deposit: required_deposit,
         rate_per_call: service.rate_per_call,
+        reference_hash,
     }
     .publish(env);
 

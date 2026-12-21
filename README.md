@@ -122,6 +122,8 @@ keylease-core/
 | `set_service_attestors(provider, service_id, config)` | `provider` | Configure, rotate, or clear an M-of-N threshold `AttestorSet`. Emits `service_attestors_set`. |
 | `create_lease(consumer, service_id, requested_calls, duration_secs) -> u64` | `consumer` | Lock `rate × calls` and mint a lease. Emits `lease_created`. |
 | `create_lease_for(delegate, consumer, service_id, requested_calls, duration_secs) -> u64` | `delegate` + `consumer` | Mint a lease for `consumer`, submitted and co-signed by `delegate`. Emits `lease_created`. |
+| `create_lease_with_reference(consumer, service_id, requested_calls, duration_secs, reference_hash) -> u64` | `consumer` | Like `create_lease`, storing a consumer-chosen 32-byte reference hash on the lease for reconciliation. |
+| `create_lease_for_with_reference(delegate, consumer, service_id, requested_calls, duration_secs, reference_hash) -> u64` | `delegate` + `consumer` | Like `create_lease_for`, with a reference hash. |
 | `set_usage_delegate(consumer, lease_id, delegate)` | `consumer` | Allow one presenter, or clear with `None`. Transfer clears access. |
 | `get_usage_delegate(lease_id)` | — | Read the current presenter without changing the owner or refund recipient. |
 | `revoke_expired_leases(consumer, lease_ids)` | `consumer` | Refund 1–12 distinct eligible leases atomically, with one event per lease. |

@@ -54,7 +54,7 @@ use crate::types::AttestorSet;
 ///
 /// One name for tests, indexers and the contract metadata to agree on, so a
 /// future revision changes one line.
-pub const EVENT_SCHEMA_VERSION: u32 = 1;
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
 
 /// Emitted once, when the registry is initialized.
 #[contractevent]
@@ -178,6 +178,23 @@ pub struct ServiceAttestorsSet {
     pub config: Option<AttestorSet>,
 }
 
+/// Emitted when a provider sets or clears per-service lease limits.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ServiceLimitsSet {
+    /// Service whose lease limits changed.
+    #[topic]
+    pub service_id: u64,
+    /// Payload schema version; see the module docs.
+    pub schema_version: u32,
+    /// Provider that owns the service.
+    pub provider: Address,
+    /// Maximum requested_calls allowed per lease (0 means unset).
+    pub max_calls: u32,
+    /// Maximum duration_secs allowed per lease (0 means unset).
+    pub max_duration_secs: u64,
+}
+
 /// Emitted when a consumer escrows a deposit and a lease is minted.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -204,6 +221,9 @@ pub struct LeaseCreated {
     /// ledger. Later changes to the service rate do not affect this value or
     /// the lease's settlement math.
     pub rate_per_call: i128,
+    /// Consumer-chosen reference hash stored on the lease; all zeroes when
+    /// no reference was supplied. Added in event schema version 2.
+    pub reference_hash: BytesN<32>,
 }
 
 /// Emitted when a provider proposes a settlement and the consumer challenge
