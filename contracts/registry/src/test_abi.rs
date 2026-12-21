@@ -33,6 +33,8 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         crate::KeyLeaseRegistry::spec_xdr_set_service_attestors().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_create_lease().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_create_lease_for().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_create_lease_with_reference().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_create_lease_for_with_reference().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_request_early_cancel().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_withdraw_early_cancel().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_reject_early_cancel().to_vec(),
@@ -42,6 +44,7 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         crate::KeyLeaseRegistry::spec_xdr_settle_lease_attested().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_settle_lease_threshold_attested().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_finalize_settlement().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_finalize_settlements().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_challenge_settlement().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_cancel_challenge().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_resolve_challenge().to_vec(),
@@ -79,6 +82,8 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         crate::KeyLeaseRegistry::spec_xdr_get_challenged_leases().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_revoke_expired_leases().to_vec(),
         crate::KeyLeaseRegistry::spec_xdr_bump_services().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_set_service_limits().to_vec(),
+        crate::KeyLeaseRegistry::spec_xdr_get_service_limits().to_vec(),
     ];
     for xdr in fns {
         entries.push(ScSpecEntry::from_xdr(xdr, Limits::none()).unwrap());
@@ -91,6 +96,7 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         .push(ScSpecEntry::from_xdr(crate::BundleSettlement::spec_xdr(), Limits::none()).unwrap());
 
     entries.push(ScSpecEntry::from_xdr(crate::ChallengePage::spec_xdr(), Limits::none()).unwrap());
+    entries.push(ScSpecEntry::from_xdr(crate::ServiceLimits::spec_xdr(), Limits::none()).unwrap());
 
     // Events
     let events: Vec<Vec<u8>> = vec![
@@ -120,6 +126,7 @@ fn collect_spec_entries() -> Vec<ScSpecEntry> {
         crate::events::EmergencyPaused::spec_xdr().to_vec(),
         crate::events::EmergencyUnpaused::spec_xdr().to_vec(),
         crate::events::UsageDelegateChanged::spec_xdr().to_vec(),
+        crate::events::ServiceLimitsSet::spec_xdr().to_vec(),
     ];
     for xdr in events {
         entries.push(ScSpecEntry::from_xdr(xdr, Limits::none()).unwrap());

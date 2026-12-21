@@ -131,7 +131,7 @@ the source stays authoritative.
 | `LEDGER_BUMP_THRESHOLD` | `17_280` | ledgers remaining (≈ 1 day) | `storage.rs` | **storage only**: when an entry is worth extending |
 | `LEDGER_BUMP_EXTEND` | `518_400` | ledgers to extend to (≈ 30 days) | `storage.rs` | **storage only**: how far instance and service entries are pushed out |
 | `MAX_ENTRY_TTL_LEDGERS` | `1_555_200` | ledgers (≈ 90 days) | `storage.rs` | **storage only**: the ceiling on any single extension, whatever `expires_at` says |
-| `EVENT_SCHEMA_VERSION` | `1` | payload revision (not a release) | `events.rs` | **indexers decode by it**: the first key of every event payload |
+| `EVENT_SCHEMA_VERSION` | `2` | payload revision (not a release) | `events.rs` | **indexers decode by it**: the first key of every event payload |
 
 **Which of these bound input?** Exactly four, and they bound different things.
 Three bound caller input: `MAX_LEASE_DURATION_SECS` is compared against a number
@@ -364,7 +364,7 @@ proving either: `soroban-test` does not enforce `maxEntryTtl` on `extend_ttl` �
 it accepts an over-cap extension, even `u32::MAX`, and never evicts — so the
 assertable behaviour here is the clamped value, not a host rejection.
 
-### `EVENT_SCHEMA_VERSION = 1` — payload revision
+### `EVENT_SCHEMA_VERSION = 2` — payload revision
 
 **Why it exists:** an indexer reading a stream that spans a contract upgrade needs
 to know which revision produced a record. The contract's `version` metadata says
@@ -394,7 +394,7 @@ pre-versioning contract. The branching table indexers implement lives in
 `test_schema_version_is_payload_only_topics_stay_put`.
 **If you change it:** this is the one constant whose change is an interface
 decision, and it is two edits — the metadata entry is written as a literal
-`val = "1"`, and no test compares it to the constant, so bumping one without the
+`val = "2"`, and no test compares it to the constant, so bumping one without the
 other silently publishes a lie about the stream.
 
 ---
@@ -426,6 +426,8 @@ Generated from `contracts/registry/abi_snapshot.json` via
 | `set_service_attestors` | `(provider: Address, service_id: u64, config: Option<AttestorSet>) -> Result<(), Error>` | Configure, rotate, or clear an M-of-N threshold attestor set for a service. |
 | `create_lease` | `(consumer: Address, service_id: u64, requested_calls: u32, duration_secs: u64) -> Result<u64, Error>` | Lock a deposit and mint a time-bound lease. |
 | `create_lease_for` | `(delegate: Address, consumer: Address, service_id: u64, requested_calls: u32, duration_secs: u64) -> Result<u64, Error>` | Mint a lease for `consumer`, submitted and co-signed by `delegate`. |
+| `create_lease_with_reference` | `(consumer: Address, service_id: u64, requested_calls: u32, duration_secs: u64, reference_hash: BytesN<32>) -> Result<u64, Error>` | Lock a deposit and mint a lease carrying a consumer-chosen reference hash for reconciliation (for example a digest of an invoice or order id), so the lease can be bound to an off-chain record without a separate mapping. |
+| `create_lease_for_with_reference` | `(delegate: Address, consumer: Address, service_id: u64, requested_calls: u32, duration_secs: u64, reference_hash: BytesN<32>) -> Result<u64, Error>` | Mint a lease for `consumer` carrying a reference hash, submitted and co-signed by `delegate`. |
 | `request_early_cancel` | `(consumer: Address, lease_id: u64) -> Result<(), Error>` | Request an early cancellation of an active lease. |
 | `withdraw_early_cancel` | `(consumer: Address, lease_id: u64) -> Result<(), Error>` | Withdraw a pending early-cancellation request. |
 | `reject_early_cancel` | `(provider: Address, lease_id: u64) -> Result<(), Error>` | Decline a pending early-cancellation request. |
@@ -435,6 +437,7 @@ Generated from `contracts/registry/abi_snapshot.json` via
 | `settle_lease_attested` | `(provider: Address, lease_id: u64, verified_calls: u32, attestation: UsageAttestation) -> Result<(), Error>` | Settle a lease using a signed usage attestation. |
 | `settle_lease_threshold_attested` | `(provider: Address, lease_id: u64, verified_calls: u32, attestation: ThresholdUsageAttestation) -> Result<(), Error>` | Settle a lease using an M-of-N threshold usage attestation. |
 | `finalize_settlement` | `(lease_id: u64) -> Result<(), Error>` | Release a proposed settlement after its challenge window has closed. |
+| `finalize_settlements` | `(lease_ids: Vec<u64>) -> Result<(), Error>` | Release 1 to `MAX_FINALIZE_BATCH` proposed settlements atomically. |
 | `challenge_settlement` | `(consumer: Address, lease_id: u64, evidence_hash: BytesN<32>) -> Result<(), Error>` | Dispute a proposed settlement with an evidence hash. |
 | `cancel_challenge` | `(consumer: Address, lease_id: u64) -> Result<(), Error>` | Withdraw an active challenge, returning the settlement to `Pending`. |
 | `resolve_challenge` | `(admin: Address, lease_id: u64, upheld: bool) -> Result<(), Error>` | Resolve an active challenge. |
@@ -1301,7 +1304,7 @@ Release a pending proposal once its challenge window has closed.
   `InvalidTokenBehavior`.
 
 `finalize_settlements(lease_ids)` is the bounded batch form for keepers: 1 to
-10 distinct lease ids (`MAX_FINALIZE_BATCH`), permissionless. Every lease is
+5 distinct lease ids (`MAX_FINALIZE_BATCH`), permissionless. Every lease is
 validated first — settlement exists, still pending, unchallenged, challenge
 window closed — before any token transfer, so the batch is all-or-nothing and
 one invalid id rejects the whole call with no funds moved. Empty or oversized
@@ -1695,7 +1698,7 @@ reused, so a page is a window over `1..=service_count` (or `1..=lease_count`):
 Events are part of the ABI. Each event name is a `Symbol` topic, followed by the
 `#[topic]` fields; the payload is a map keyed by field name.
 
-Every payload carries `schema_version` (`EVENT_SCHEMA_VERSION`, currently `1`) as
+Every payload carries `schema_version` (`EVENT_SCHEMA_VERSION`, currently `2`) as
 its first map key. Topics are frozen: a version is never added as a topic,
 because topics are positional and indexers filter on them.
 
@@ -1710,7 +1713,7 @@ because topics are positional and indexers filter on them.
 | `service_rate_updated` | `service_id` | `schema_version`, `provider`, `rate_per_call`, `endpoint_hash` |
 | `service_attestor_set` | `service_id` | `schema_version`, `provider`, `attestor` |
 | `service_attestors_set` | `service_id` | `schema_version`, `provider`, `config` |
-| `lease_created` | `lease_id` | `schema_version`, `service_id`, `consumer`, `allocated_calls`, `expires_at`, `locked_deposit`, `rate_per_call` |
+| `lease_created` | `lease_id` | `schema_version`, `service_id`, `consumer`, `allocated_calls`, `expires_at`, `locked_deposit`, `rate_per_call`, `reference_hash` |
 | `lease_transferred` | `lease_id` | `schema_version`, `from`, `to` |
 | `lease_settlement_proposed` | `lease_id` | `schema_version`, `provider`, `verified_calls`, `payout`, `refund`, `challengeable_until` |
 | `lease_challenged` | `lease_id` | `schema_version`, `consumer`, `evidence_hash` |

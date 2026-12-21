@@ -10,7 +10,7 @@ version in [`Cargo.toml`](./Cargo.toml). Per-release notes live in
 
 ### Added
 
-- Bounded batch `finalize_settlements` entry point (up to 10 leases,
+- Bounded batch `finalize_settlements` entry point (up to 5 leases,
   permissionless, all-or-nothing validation before any transfer, duplicate
   ids rejected), so a keeper releases settled escrow in one transaction.
 

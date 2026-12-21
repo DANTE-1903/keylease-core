@@ -240,7 +240,7 @@ pub const MAX_BUMP_BATCH: u32 = 20;
 /// Each lease can cost up to three token transfers (payout, protocol fee,
 /// refund) plus its settlement and service-stats writes, so the bound is
 /// tighter than the TTL-bump batch.
-pub const MAX_FINALIZE_BATCH: u32 = 10;
+pub const MAX_FINALIZE_BATCH: u32 = 5;
 
 /// Maximum number of Ed25519 public keys permitted in a threshold
 /// [`AttestorSet`], bounding on-chain validation and signature verification.
@@ -1653,10 +1653,7 @@ impl KeyLeaseRegistry {
     /// move. Duplicate ids are rejected with [`Error::DuplicateLeaseId`];
     /// an empty or oversized batch with [`Error::InvalidBatchSize`]. Each
     /// finalized lease emits its own `lease_settled` event, in batch order.
-    pub fn finalize_settlements(
-        env: Env,
-        lease_ids: soroban_sdk::Vec<u64>,
-    ) -> Result<(), Error> {
+    pub fn finalize_settlements(env: Env, lease_ids: soroban_sdk::Vec<u64>) -> Result<(), Error> {
         if lease_ids.is_empty() || lease_ids.len() > MAX_FINALIZE_BATCH {
             return Err(Error::InvalidBatchSize);
         }
@@ -2259,10 +2256,7 @@ impl KeyLeaseRegistry {
 fn finalizable_settlement(
     env: &Env,
     lease_id: u64,
-) -> Result<
-    (Settlement, i128, i128, Option<SettlementFee>),
-    Error,
-> {
+) -> Result<(Settlement, i128, i128, Option<SettlementFee>), Error> {
     let settlement = storage::get_settlement(env, lease_id)?;
     match settlement.state {
         SettlementState::Finalized => return Err(Error::SettlementFinalized),
