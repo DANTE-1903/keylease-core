@@ -1300,6 +1300,14 @@ Release a pending proposal once its challenge window has closed.
   does not debit and credit the exact amount makes the whole call revert with
   `InvalidTokenBehavior`.
 
+`finalize_settlements(lease_ids)` is the bounded batch form for keepers: 1 to
+10 distinct lease ids (`MAX_FINALIZE_BATCH`), permissionless. Every lease is
+validated first — settlement exists, still pending, unchallenged, challenge
+window closed — before any token transfer, so the batch is all-or-nothing and
+one invalid id rejects the whole call with no funds moved. Empty or oversized
+batches return `InvalidBatchSize`; duplicates return `DuplicateLeaseId`. Each
+finalized lease emits its own `lease_settled` event, in batch order.
+
 ### `challenge_settlement`
 
 ```rust

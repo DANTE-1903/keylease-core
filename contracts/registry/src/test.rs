@@ -5779,6 +5779,138 @@ fn lease_with_proposed_settlement(env: &Env, ctx: &Ctx) -> u64 {
     lease_id
 }
 
+/// Create `count` leases on one service and propose a settlement for each,
+/// leaving ledger time at the proposal moment. Returns the lease ids.
+fn proposed_settlements(env: &Env, ctx: &Ctx, service_id: u64, count: u32) -> Vec<u64> {
+    let mut ids = Vec::new(env);
+    for _ in 0..count {
+        let lease_id = ctx
+            .registry
+            .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+        ids.push_back(lease_id);
+    }
+    env.ledger().set_timestamp(4_601);
+    for lease_id in ids.iter() {
+        ctx.registry.settle_lease(&ctx.provider, &lease_id, &6);
+    }
+    ids
+}
+
+#[test]
+fn test_finalize_settlements_batch_pays_every_lease_and_emits_each_event() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let (ctx, service_id) = setup_with_service(&env);
+    let ids = proposed_settlements(&env, &ctx, service_id, 3);
+
+    env.ledger().set_timestamp(4_601 + WINDOW);
+    ctx.registry.finalize_settlements(&ids);
+
+    // One lease_settled event per lease, in batch order.
+    let mut expected = Vec::new(&env);
+    for lease_id in ids.iter() {
+        let event = LeaseSettled {
+            schema_version: EVENT_SCHEMA_VERSION,
+            lease_id,
+            provider: ctx.provider.clone(),
+            verified_calls: 6,
+            payout: RATE * 6,
+            protocol_fee: 0,
+            refund: RATE * 4,
+        };
+        expected.push_back((ctx.registry_id(), event.topics(&env), event.data(&env)));
+        assert_eq!(
+            ctx.registry.get_settlement(&lease_id).state,
+            SettlementState::Finalized
+        );
+        assert_eq!(ctx.registry.locked_balance(&lease_id), 0);
+    }
+    assert_eq!(env.events().all(), expected);
+
+    // Conservation: every escrowed stroop left the registry exactly once.
+    assert_eq!(ctx.token.balance(&ctx.provider), RATE * 18);
+    assert_eq!(ctx.token.balance(&ctx.consumer), FUNDING - RATE * 18);
+    assert_eq!(ctx.token.balance(&ctx.registry_id()), 0);
+    let stats = ctx.registry.service_stats(&service_id);
+    assert_eq!(stats.settled_leases, 3);
+    assert_eq!(stats.settled_calls, 18);
+    assert_eq!(stats.total_payout, RATE * 18);
+
+    // Re-running the batch cannot pay twice.
+    assert_eq!(
+        ctx.registry.try_finalize_settlements(&ids),
+        Err(Ok(Error::SettlementFinalized))
+    );
+    assert_eq!(ctx.token.balance(&ctx.provider), RATE * 18);
+}
+
+#[test]
+fn test_finalize_settlements_validates_every_id_before_moving_funds() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let (ctx, service_id) = setup_with_service(&env);
+    let ids = proposed_settlements(&env, &ctx, service_id, 2);
+    let (a, b) = (ids.get(0).unwrap(), ids.get(1).unwrap());
+    // Challenge b so it is invalid even after its window would have closed.
+    ctx.registry
+        .challenge_settlement(&ctx.consumer, &b, &endpoint_hash(&env));
+
+    // Still inside the window: a alone is not finalizable yet.
+    assert_eq!(
+        ctx.registry
+            .try_finalize_settlements(&Vec::from_array(&env, [a])),
+        Err(Ok(Error::ChallengeWindowStillOpen))
+    );
+
+    env.ledger().set_timestamp(4_601 + WINDOW);
+    for (batch, error) in [
+        (Vec::new(&env), Error::InvalidBatchSize),
+        (
+            Vec::from_array(&env, [a; crate::MAX_FINALIZE_BATCH as usize + 1]),
+            Error::InvalidBatchSize,
+        ),
+        (Vec::from_array(&env, [a, a]), Error::DuplicateLeaseId),
+        (Vec::from_array(&env, [a, b]), Error::SettlementChallenged),
+        (Vec::from_array(&env, [a, 999]), Error::SettlementNotFound),
+    ] {
+        assert_eq!(
+            ctx.registry.try_finalize_settlements(&batch),
+            Err(Ok(error))
+        );
+        // All-or-nothing: the valid prefix was not paid.
+        assert_eq!(
+            ctx.registry.get_settlement(&a).state,
+            SettlementState::Pending
+        );
+        assert_eq!(ctx.token.balance(&ctx.registry_id()), RATE * 20);
+        assert_eq!(ctx.token.balance(&ctx.provider), 0);
+    }
+
+    // The valid lease still finalizes on its own afterwards.
+    ctx.registry
+        .finalize_settlements(&Vec::from_array(&env, [a]));
+    assert_eq!(ctx.token.balance(&ctx.provider), RATE * 6);
+    assert_eq!(ctx.token.balance(&ctx.registry_id()), RATE * 10);
+}
+
+#[test]
+fn test_finalize_settlements_accepts_maximum_batch() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let (ctx, service_id) = setup_with_service(&env);
+    let ids = proposed_settlements(&env, &ctx, service_id, crate::MAX_FINALIZE_BATCH);
+
+    env.ledger().set_timestamp(4_601 + WINDOW);
+    ctx.registry.finalize_settlements(&ids);
+
+    assert_eq!(env.events().all().len(), crate::MAX_FINALIZE_BATCH);
+    assert_eq!(ctx.token.balance(&ctx.registry_id()), 0);
+    assert_eq!(
+        ctx.token.balance(&ctx.provider),
+        RATE * 6 * i128::from(crate::MAX_FINALIZE_BATCH)
+    );
+}
+
 #[test]
 fn test_no_challenge_fast_path() {
     let env = Env::default();

@@ -236,6 +236,12 @@ pub const MAX_REVOKE_BATCH: u32 = 12;
 /// Cap the ledger footprint of one permissionless service TTL bump batch.
 pub const MAX_BUMP_BATCH: u32 = 20;
 
+/// Cap the ledger footprint of one atomic batch settlement finalization.
+/// Each lease can cost up to three token transfers (payout, protocol fee,
+/// refund) plus its settlement and service-stats writes, so the bound is
+/// tighter than the TTL-bump batch.
+pub const MAX_FINALIZE_BATCH: u32 = 10;
+
 /// Maximum number of Ed25519 public keys permitted in a threshold
 /// [`AttestorSet`], bounding on-chain validation and signature verification.
 pub const MAX_ATTESTOR_SET_SIZE: u32 = 16;
@@ -1632,20 +1638,48 @@ impl KeyLeaseRegistry {
     /// `now >= challengeable_until` and no challenge is active. Funds move to
     /// the provider and consumer exactly as proposed by the provider.
     pub fn finalize_settlement(env: Env, lease_id: u64) -> Result<(), Error> {
-        let mut settlement = storage::get_settlement(&env, lease_id)?;
-        match settlement.state {
-            SettlementState::Finalized => return Err(Error::SettlementFinalized),
-            SettlementState::Challenged => return Err(Error::SettlementChallenged),
-            SettlementState::Pending => {}
-        }
-
-        if env.ledger().timestamp() < settlement.challengeable_until {
-            return Err(Error::ChallengeWindowStillOpen);
-        }
-
-        let (payout, refund) = (settlement.payout, settlement.refund);
-        let fee = storage::get_settlement_fee(&env, lease_id);
+        let (mut settlement, payout, refund, fee) = finalizable_settlement(&env, lease_id)?;
         pay_settlement(&env, &mut settlement, payout, refund, fee.as_ref())
+    }
+
+    /// Release 1 to [`MAX_FINALIZE_BATCH`] proposed settlements atomically.
+    ///
+    /// Permissionless, like [`KeyLeaseRegistry::finalize_settlement`]: a
+    /// keeper releasing settled escrow submits one transaction for the batch
+    /// instead of one per settlement. Every lease is validated first —
+    /// settlement exists, still pending, unchallenged, and its challenge
+    /// window closed — before any token transfer, so the batch is
+    /// all-or-nothing: one invalid id rejects the whole call and no funds
+    /// move. Duplicate ids are rejected with [`Error::DuplicateLeaseId`];
+    /// an empty or oversized batch with [`Error::InvalidBatchSize`]. Each
+    /// finalized lease emits its own `lease_settled` event, in batch order.
+    pub fn finalize_settlements(
+        env: Env,
+        lease_ids: soroban_sdk::Vec<u64>,
+    ) -> Result<(), Error> {
+        if lease_ids.is_empty() || lease_ids.len() > MAX_FINALIZE_BATCH {
+            return Err(Error::InvalidBatchSize);
+        }
+
+        // Validate the entire batch before the first ledger write or token
+        // call, so a keeper never pays out a prefix of a bad batch.
+        let mut ready = soroban_sdk::Vec::new(&env);
+        let mut fees = soroban_sdk::Vec::new(&env);
+        for (index, lease_id) in lease_ids.iter().enumerate() {
+            if lease_ids.first_index_of(lease_id) != Some(index as u32) {
+                return Err(Error::DuplicateLeaseId);
+            }
+            let (settlement, _, _, fee) = finalizable_settlement(&env, lease_id)?;
+            ready.push_back(settlement);
+            fees.push_back(fee);
+        }
+
+        for (index, mut settlement) in ready.iter().enumerate() {
+            let fee = fees.get(index as u32).unwrap_or(None);
+            let (payout, refund) = (settlement.payout, settlement.refund);
+            pay_settlement(&env, &mut settlement, payout, refund, fee.as_ref())?;
+        }
+        Ok(())
     }
 
     /// Dispute a proposed settlement with an evidence hash. Requires consumer
@@ -2215,6 +2249,34 @@ impl KeyLeaseRegistry {
         }
         Ok(storage::leases_page(&env, start, limit))
     }
+}
+
+/// Load a settlement and prove it may be finalized now: it exists, is still
+/// pending, carries no active challenge, and its challenge window has
+/// closed. Returns the settlement with its payout, refund and locked
+/// protocol fee, moving no funds — the batch entry point validates every
+/// lease through here before paying any of them.
+fn finalizable_settlement(
+    env: &Env,
+    lease_id: u64,
+) -> Result<
+    (Settlement, i128, i128, Option<SettlementFee>),
+    Error,
+> {
+    let settlement = storage::get_settlement(env, lease_id)?;
+    match settlement.state {
+        SettlementState::Finalized => return Err(Error::SettlementFinalized),
+        SettlementState::Challenged => return Err(Error::SettlementChallenged),
+        SettlementState::Pending => {}
+    }
+
+    if env.ledger().timestamp() < settlement.challengeable_until {
+        return Err(Error::ChallengeWindowStillOpen);
+    }
+
+    let (payout, refund) = (settlement.payout, settlement.refund);
+    let fee = storage::get_settlement_fee(env, lease_id);
+    Ok((settlement, payout, refund, fee))
 }
 
 /// Release the funds recorded in `settlement` and mark it finalized.
