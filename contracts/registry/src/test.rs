@@ -11224,3 +11224,207 @@ fn sparse_challenge_pages_resume_within_the_ledger_footprint() {
         (1u64..=15).map(|n| n << 60).collect::<std::vec::Vec<_>>()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Preview views
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_preview_settlement_matches_saved_proposal() {
+    // Zero, partial and full calls, each previewed then settled for real:
+    // the preview must equal the proposal `settle_lease` saves.
+    for verified_calls in [0u32, 4, 10] {
+        let env = Env::default();
+        env.ledger().set_timestamp(1_000);
+        let ctx = setup(&env);
+        let service_id = register_default_service(&env, &ctx);
+        let lease_id = ctx
+            .registry
+            .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+
+        env.ledger().set_timestamp(4_601);
+        let preview = ctx.registry.preview_settlement(&lease_id, &verified_calls);
+        assert_eq!(preview.lease_id, lease_id);
+        assert_eq!(preview.verified_calls, verified_calls);
+        assert_eq!(preview.earned, RATE * verified_calls as i128);
+        assert_eq!(preview.protocol_fee, 0);
+        assert_eq!(preview.payout, preview.earned);
+        assert_eq!(preview.refund, RATE * (10 - verified_calls) as i128);
+        assert_eq!(preview.challengeable_until, 4_601 + CHALLENGE_WINDOW_SECS);
+        // The preview proposed nothing.
+        assert!(!ctx.registry.get_lease(&lease_id).settled);
+
+        ctx.registry
+            .settle_lease(&ctx.provider, &lease_id, &verified_calls);
+        let settlement = ctx.registry.get_settlement(&lease_id);
+        assert_eq!(settlement.verified_calls, preview.verified_calls);
+        assert_eq!(settlement.payout, preview.payout);
+        assert_eq!(settlement.refund, preview.refund);
+        assert_eq!(settlement.challengeable_until, preview.challengeable_until);
+    }
+}
+
+#[test]
+fn test_preview_settlement_with_nonzero_fee_matches_saved_proposal() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let ctx = setup(&env);
+    let service_id = register_default_service(&env, &ctx);
+    let recipient = Address::generate(&env);
+    // 2.5% of the 600 earned below is exactly 15, no rounding ambiguity.
+    ctx.registry
+        .set_protocol_fee(&ctx.admin, &250, &Some(recipient));
+    let lease_id = ctx
+        .registry
+        .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+
+    env.ledger().set_timestamp(4_601);
+    let preview = ctx.registry.preview_settlement(&lease_id, &6);
+    assert_eq!(preview.earned, RATE * 6);
+    assert_eq!(preview.protocol_fee, 15);
+    assert_eq!(preview.payout, RATE * 6 - 15);
+    assert_eq!(preview.refund, RATE * 4);
+
+    ctx.registry.settle_lease(&ctx.provider, &lease_id, &6);
+    let settlement = ctx.registry.get_settlement(&lease_id);
+    assert_eq!(settlement.payout, preview.payout);
+    assert_eq!(settlement.refund, preview.refund);
+    assert_eq!(settlement.challengeable_until, preview.challengeable_until);
+}
+
+#[test]
+fn test_preview_settlement_reports_the_same_errors_as_settle_lease() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let ctx = setup(&env);
+    let service_id = register_default_service(&env, &ctx);
+    let lease_id = ctx
+        .registry
+        .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+
+    // Unknown lease, over-allotment calls, and not-yet-settleable all match.
+    assert_eq!(
+        ctx.registry.try_preview_settlement(&999, &0),
+        Err(Ok(Error::LeaseNotFound))
+    );
+    assert_eq!(
+        ctx.registry.try_preview_settlement(&lease_id, &11),
+        Err(Ok(Error::InvalidCalls))
+    );
+    assert_eq!(
+        ctx.registry.try_preview_settlement(&lease_id, &4),
+        Err(Ok(Error::LeaseNotSettleable))
+    );
+    // A fully consumed lease previews fine before expiry, like settling it.
+    assert!(ctx.registry.try_preview_settlement(&lease_id, &10).is_ok());
+
+    env.ledger().set_timestamp(4_601);
+    ctx.registry.settle_lease(&ctx.provider, &lease_id, &4);
+    assert_eq!(
+        ctx.registry.try_preview_settlement(&lease_id, &4),
+        Err(Ok(Error::LeaseAlreadySettled))
+    );
+}
+
+#[test]
+fn test_preview_early_cancel_matches_lease_cancelled_amounts() {
+    for verified_calls in [0u32, 4, 10] {
+        let env = Env::default();
+        env.ledger().set_timestamp(1_000);
+        let ctx = setup(&env);
+        let service_id = register_default_service(&env, &ctx);
+        let lease_id = ctx
+            .registry
+            .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+
+        // Previewable before any cancellation is requested: seeing the split
+        // is what the request decision is based on.
+        let preview = ctx
+            .registry
+            .preview_early_cancel(&lease_id, &verified_calls);
+        assert_eq!(preview.lease_id, lease_id);
+        assert_eq!(preview.verified_calls, verified_calls);
+        assert_eq!(preview.payout, RATE * verified_calls as i128);
+        assert_eq!(preview.refund, RATE * (10 - verified_calls) as i128);
+        assert!(!ctx.registry.get_lease(&lease_id).settled);
+        assert_eq!(ctx.token.balance(&ctx.registry_id()), RATE * 10);
+
+        ctx.registry.request_early_cancel(&ctx.consumer, &lease_id);
+        ctx.registry
+            .approve_early_cancel(&ctx.provider, &lease_id, &verified_calls);
+        assert_single_event(
+            &env,
+            &ctx.registry_id(),
+            &LeaseCancelled {
+                schema_version: EVENT_SCHEMA_VERSION,
+                lease_id,
+                provider: ctx.provider.clone(),
+                consumer: ctx.consumer.clone(),
+                verified_calls,
+                payout: preview.payout,
+                refund: preview.refund,
+            },
+        );
+    }
+}
+
+#[test]
+fn test_preview_early_cancel_reports_the_same_errors_as_approve() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let ctx = setup(&env);
+    let service_id = register_default_service(&env, &ctx);
+    let lease_id = ctx
+        .registry
+        .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+
+    assert_eq!(
+        ctx.registry.try_preview_early_cancel(&999, &0),
+        Err(Ok(Error::LeaseNotFound))
+    );
+    assert_eq!(
+        ctx.registry.try_preview_early_cancel(&lease_id, &11),
+        Err(Ok(Error::InvalidCalls))
+    );
+
+    ctx.registry.request_early_cancel(&ctx.consumer, &lease_id);
+    ctx.registry
+        .approve_early_cancel(&ctx.provider, &lease_id, &4);
+    assert_eq!(
+        ctx.registry.try_preview_early_cancel(&lease_id, &4),
+        Err(Ok(Error::LeaseAlreadySettled))
+    );
+}
+
+#[test]
+fn test_preview_views_never_extend_ttl() {
+    let env = Env::default();
+    env.ledger().set_timestamp(1_000);
+    let ctx = setup(&env);
+    let service_id = register_default_service(&env, &ctx);
+
+    for view in ["preview_settlement", "preview_early_cancel"] {
+        let lease_id = ctx
+            .registry
+            .create_lease(&ctx.consumer, &service_id, &10, &3_600);
+        let horizon = storage::lease_ttl_extend(&env, &ctx.registry.get_lease(&lease_id));
+        advance_until_bump_is_due(&env, horizon);
+        // Expire the lease so the settlement preview is settleable; the
+        // ledger sequence jump above does not move the timestamp.
+        env.ledger().set_timestamp(4_601);
+
+        match view {
+            "preview_settlement" => {
+                ctx.registry.preview_settlement(&lease_id, &4);
+            }
+            _ => {
+                ctx.registry.preview_early_cancel(&lease_id, &4);
+            }
+        }
+
+        let (bumps, writes, rent) = last_invocation(&env);
+        assert_eq!(bumps, 0, "{view} extended a storage TTL");
+        assert_eq!(writes, 0, "{view} wrote the ledger");
+        assert_eq!(rent, 0, "{view} charged the caller rent");
+    }
+}
